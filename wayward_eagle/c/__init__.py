@@ -40,7 +40,7 @@ from .query import (
 )
 from .reduce import THRESHOLD, declarators, prototypes, reduce_function, reduce_unit
 from .printer import Generator, format_c, render, text
-from .shifts import HELPERS, helpers
+from .shifts import HELPERS, definition, helpers, is_helper, unique_helpers
 
 __all__ = [
     "HELPERS",
@@ -64,10 +64,12 @@ __all__ = [
     "command",
     "commas",
     "declarators",
+    "definition",
     "dump",
     "equal",
     "format_c",
     "helpers",
+    "is_helper",
     "jumps",
     "key",
     "kids",
@@ -78,6 +80,7 @@ __all__ = [
     "reads",
     "reduce_function",
     "reduce_unit",
+    "unique_helpers",
     "render",
     "statements",
     "stored",

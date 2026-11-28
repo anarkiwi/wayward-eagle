@@ -161,8 +161,8 @@ reachability):
   the top `n` bits) is `asr8(x, n)`, and then so is the other arm's `x >> n`. An arm ending in
   a jump with no `else` has the statements after the `if` as its other arm. `HELPERS` holds
   `asr8`'s definition (the 6502's `EOR #$FF; LSR; EOR #$FF`) and `helpers(functions)` names
-  those a function's pieces call; `reduce_unit` writes each before the first function calling
-  it, and a caller of `reduce_function` must do the same;
+  those a function's pieces call; `reduce_function` returns their definitions (`is_helper`)
+  before its pieces, and `reduce_unit` keeps each with the first function calling it;
 - *carry chains as sums* (`wayward_eagle.c.carry`, unless `carries=False`), in each piece after
   it is finished, then temporaries folded again; each over locals typed `uint8_t` that one
   piece alone mentions and none takes, and kept only where it lowers the piece's cognitive

@@ -1,10 +1,23 @@
 """Arithmetic right shifts of a byte under a test of its sign as ``asr8``."""
 
+import re
+
 import pytest
 from pycparser import c_ast
 
-from conftest import HEAD, behaves, run
-from wayward_eagle.c import HELPERS, helpers, shifts
+from conftest import HEAD, behaves, run, strict
+from wayward_eagle.c import (
+    HELPERS,
+    front,
+    helpers,
+    is_helper,
+    prototypes,
+    reduce_function,
+    reduce_unit,
+    render,
+    shifts,
+    unique_helpers,
+)
 
 U8 = c_ast.TypeDecl(None, [], None, c_ast.IdentifierType(["uint8_t"]))
 U16 = c_ast.TypeDecl(None, [], None, c_ast.IdentifierType(["uint16_t"]))
@@ -97,3 +110,64 @@ def test_helpers_named_in_calls(cc):
     items = cc.items("if ((int8_t)v1 < 0) { q = (v1 >> 1) | 0x80; } w(p);")
     assert helpers(shifts.shifted(items, {"v1": U8})) == ["asr8"]
     assert not helpers(items)
+
+
+#: The definition of ``asr8`` in C text.
+DEFINED = re.compile(r"\buint8_t\s+asr8\s*\(\s*uint8_t")
+
+
+def _sign_fn(name):
+    """:func:`src` under the sign test ``(int8_t)v1 < 0`` as function ``name``."""
+    return src("(int8_t)v1 < 0").replace("void f(", f"void {name}(", 1)
+
+
+def _two(tmp_path):
+    """The unit of two functions, ``s1`` and ``s2``, each :func:`_sign_fn`'s."""
+    path = tmp_path / "two.c"
+    path.write_text(HEAD + _sign_fn("s1") + "\n" + _sign_fn("s2") + "\n", encoding="utf-8")
+    return front.load(path)
+
+
+def test_reduce_function_defines_its_helpers(cc, tmp_path):
+    """The functions :func:`reduce_function` gives compile alone, ``asr8`` defined once and
+    before its callers, given no prototype."""
+    got = reduce_function(cc.unit(_sign_fn("f")).functions[-1], {"trap"})
+    assert is_helper(got[0]) and got[0].decl.name == "asr8"
+    assert not any(is_helper(f) for f in got[1:])
+    assert all(d.name != "asr8" for d in prototypes(got))
+    text = render(prototypes(got) + got)
+    assert len(DEFINED.findall(text)) == 1
+    assert "asr8(v1, 3)" in text
+    assert strict(tmp_path / "alone.c", HEAD + text) == ""
+
+
+def test_joined_reductions_define_helpers_once(tmp_path):
+    """The functions of several :func:`reduce_function` calls over one unit, joined with
+    :func:`unique_helpers`, define ``asr8`` once and compile."""
+    unit = _two(tmp_path)
+    nodes = []
+    for f in unit.functions:
+        got = reduce_function(f, {"trap"}, taken={g.decl.name for g in unit.functions})
+        assert any(is_helper(g) for g in got)
+        nodes += [*prototypes(got), *got]
+    assert len(DEFINED.findall(render(nodes))) == 2
+    text = render(unique_helpers(nodes))
+    assert len(DEFINED.findall(text)) == 1
+    assert strict(tmp_path / "joined.c", HEAD + text) == ""
+
+
+def test_reduce_unit_defines_helpers_once(tmp_path):
+    """:func:`reduce_unit` over a unit two functions of which call ``asr8`` defines it once,
+    the file compiling alone."""
+    text = reduce_unit(_two(tmp_path))
+    assert text.count("asr8(v1, 3)") == 4
+    assert len(DEFINED.findall(text)) == 1
+    assert strict(tmp_path / "out.c", text) == ""
+
+
+def test_unique_helpers_keeps_the_rest():
+    """:func:`unique_helpers` drops only repeated helper definitions."""
+    a, b = shifts.definition("asr8"), shifts.definition("asr8")
+    decl = c_ast.Decl("v", [], [], [], [], U8, None, None)
+    assert unique_helpers([a, decl, b, decl]) == [a, decl, decl]
+    assert a is not b and not is_helper(decl)
