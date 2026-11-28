@@ -102,6 +102,16 @@ def run(path, src):
     return subprocess.run([str(exe)], check=True, capture_output=True, text=True).stdout
 
 
+def strict(path, src):
+    """The diagnostics of compiling C ``src``, written to ``path``, alone with zig's clang
+    under ``-std=c99 -Wall -Wextra -Werror``: empty when it compiles."""
+    path.write_text(src, encoding="utf-8")
+    cmd = [str(front.ZIG / "zig"), "cc", "-target", "native-linux-musl", "-std=c99"]
+    cmd += ["-Wall", "-Wextra", "-Werror", "-c", "-o", str(path.with_suffix(".o")), str(path)]
+    done = subprocess.run(cmd, check=False, capture_output=True, text=True)
+    return done.stderr if done.returncode else ""
+
+
 def behaves(tmp_path, src, call="f()"):
     """The C of function ``f`` of C ``src`` (after :data:`HEAD`) reduced, asserting that a
     program running it over :data:`DRIVER`'s inputs prints what one running ``src`` does."""

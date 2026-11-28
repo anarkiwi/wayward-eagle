@@ -4,7 +4,10 @@ negative arm's ``(x >> n) ^ M`` (or ``| M``), ``M`` the top ``n`` bits, and the 
 
 from __future__ import annotations
 
-from pycparser import c_ast
+import copy
+from functools import cache
+
+from pycparser import c_ast, c_parser
 
 from . import query as q
 from .ints import MODELS, Int, type_of, value
@@ -129,3 +132,35 @@ def helpers(nodes):
     """The names of :data:`HELPERS` that ``nodes`` (``c_ast`` nodes) call, in order."""
     used = {q.callee(c) for n in nodes for c in q.calls(n)}
     return [name for name in HELPERS if name in used]
+
+
+@cache
+def _parsed(name):
+    """The ``FuncDef`` of :data:`HELPERS` ``name``."""
+    text = "typedef unsigned char uint8_t;\n" + HELPERS[name]
+    return c_parser.CParser().parse(text).ext[-1]
+
+
+def definition(name):
+    """A fresh ``FuncDef`` of :data:`HELPERS` ``name``."""
+    return copy.deepcopy(_parsed(name))
+
+
+def is_helper(node):
+    """Whether ``node`` is the definition of one of :data:`HELPERS`."""
+    return isinstance(node, c_ast.FuncDef) and node.decl.name in HELPERS
+
+
+def unique_helpers(nodes):
+    """``nodes`` (``c_ast`` declarations) with each helper definition (:func:`is_helper`)
+    after the first of its name dropped: the functions of several
+    :func:`~wayward_eagle.c.reduce.reduce_function` calls joined into one file."""
+    seen = set()
+    out = []
+    for n in nodes:
+        if is_helper(n):
+            if n.decl.name in seen:
+                continue
+            seen.add(n.decl.name)
+        out.append(n)
+    return out

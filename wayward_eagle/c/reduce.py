@@ -21,7 +21,7 @@ from .recut import recut as cut_again
 from .lockstep import lockstepped
 from .listflow import Graph, propagated, reachable, unstored
 from .refine import Rotation, refined, trimmed
-from .shifts import HELPERS, helpers, shifted
+from .shifts import definition, helpers, is_helper, shifted
 from .sink import sunk
 from .stmt import (
     LABELS,
@@ -683,9 +683,10 @@ def reduce_function(
     carries=True,
     recut=True,
 ):
-    """``[FuncDef]`` of C function ``fd`` rewritten (:func:`reduced`): the functions it is cut
-    into (each ``static``, none named as in ``taken``) first, ``fd``'s own last; ``[fd]`` when
-    its locals cannot move. ``noreturn``: functions that never return; ``status``: exit codes;
+    """``[FuncDef]`` of C function ``fd`` rewritten (:func:`reduced`): the definitions of the
+    :data:`~.shifts.HELPERS` they call first, then the functions it is cut into (each
+    ``static``, none named as in ``taken``), ``fd``'s own last; ``[fd]`` when its locals cannot
+    move. ``noreturn``: functions that never return; ``status``: exit codes;
     ``outer``: ``{name: declarator}`` of the file-scope objects and functions it may mention
     (:func:`declarators`), which single-use temporaries are folded by; ``carries``: whether
     add-with-carry chains become sums (:mod:`~wayward_eagle.c.carry`); ``recut``: whether
@@ -694,7 +695,8 @@ def reduce_function(
     got = _reduce(fd, taken, context)
     if recut:
         got = cut_again(got, partial(_reduce, context=context), status, taken)
-    return specialised(got, taken)
+    got = specialised(got, taken)
+    return [definition(h) for h in helpers(got)] + got
 
 
 # pylint: disable-next=too-many-locals
@@ -955,23 +957,16 @@ def _void():
 
 def prototypes(functions):
     """The declarations of the ``static`` functions of ``functions`` (``FuncDef``, as
-    :func:`reduce_function` returns them) but the last, the function cut."""
-    return [f.decl for f in functions[:-1] if "static" in f.decl.storage]
-
-
-def _helpers(functions, defined):
-    """The definitions of the :data:`~.shifts.HELPERS` ``functions`` call not in ``defined``,
-    added to it."""
-    needed = [h for h in helpers(functions) if h not in defined]
-    defined.update(needed)
-    return [HELPERS[h] for h in needed]
+    :func:`reduce_function` returns them) but the last, the function cut, and the helpers
+    (:func:`~.shifts.is_helper`), each defined before its callers."""
+    return [f.decl for f in functions[:-1] if "static" in f.decl.storage and not is_helper(f)]
 
 
 def reduce_unit(unit, status=None, functions=None, carries=True, recut=True):
     """The C text of :class:`~wayward_eagle.c.Unit` ``unit`` with each function definition
     (of the names ``functions``, all when None) reduced (:func:`reduce_function`, with
-    ``carries`` and ``recut``) in place, after the first the :data:`~.shifts.HELPERS` it
-    calls, the rest of the file as written."""
+    ``carries`` and ``recut``) in place, each :data:`~.shifts.HELPERS` defined with the
+    first that calls it, the rest of the file as written."""
     from .printer import render  # pylint: disable=import-outside-toplevel
 
     noreturn = {s.name for s in unit.symbols.values() if s.noreturn}
@@ -988,7 +983,9 @@ def reduce_unit(unit, status=None, functions=None, carries=True, recut=True):
         if got == [f]:
             continue
         info = unit.sema[f]
-        out += [unit.text[at : info.begin.offset].decode(), *_helpers(got, defined)]
+        got = [g for g in got if not (is_helper(g) and g.decl.name in defined)]
+        defined.update(g.decl.name for g in got if is_helper(g))
+        out.append(unit.text[at : info.begin.offset].decode())
         out.append(render(prototypes(got) + got, unit.macros))
         at = info.end.offset + info.end.toklen
     return "".join(out) + unit.text[at:].decode()
