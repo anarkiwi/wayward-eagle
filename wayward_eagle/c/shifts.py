@@ -10,8 +10,8 @@ from functools import cache
 from pycparser import c_ast, c_parser
 
 from . import query as q
-from .ints import MODELS, Int, type_of, value
-from .stmt import block, braced, children, ends_in_jump, exprs_replaced, rebuild, writes
+from .ints import MODELS, Int, truth, type_of, value
+from .stmt import block, braced, exprs_replaced, guarded, writes
 
 #: The helper's name and its C definition, the 6502's ``EOR #$FF; LSR; EOR #$FF``.
 HELPERS = {
@@ -26,27 +26,7 @@ def shifted(items, types):
     """``items`` with each byte variable's arithmetic right shifts under a test of its sign
     as ``asr8`` calls; ``types`` the variables' type trees."""
     taken = q.addressed(braced(items))
-
-    def go(items):
-        out = list(items)
-        for i, st in enumerate(out):
-            if isinstance(st, c_ast.If):
-                rest = (
-                    None
-                    if block(st.iffalse) or not ends_in_jump(block(st.iftrue))
-                    else out[i + 1 :]
-                )
-                out[i], rest = _arms(st, rest, types, taken)
-                out[i + 1 :] = out[i + 1 :] if rest is None else rest
-        return [visit(st) for st in out]
-
-    def visit(st):
-        if isinstance(st, c_ast.If):
-            els = None if st.iffalse is None else braced(go(block(st.iffalse)))
-            return c_ast.If(st.cond, braced(go(block(st.iftrue))), els, st.coord)
-        return rebuild(st, [go(sub) for sub in children(st)]) if children(st) else st
-
-    return go(items)
+    return guarded(items, lambda st, rest: _arms(st, rest, types, taken))
 
 
 def _arms(st, rest, types, taken):
@@ -81,14 +61,11 @@ def _sign(cond, types):
     v = read[0]
     if any(type_of(types.get(v), b) != BYTE for b in MODELS):
         return None
-    runs = [[value(cond, {v: (x, BYTE)}, b) for x in range(256)] for b in MODELS]
-    if any(None in r for r in runs):
-        return None
-    got = {tuple(bool(x[0]) for x in r) for r in runs}
-    top = tuple(x >= 0x80 for x in range(256))
-    if got == {top}:
+    got = truth(cond, v, BYTE, range(256))
+    top = [x >= 0x80 for x in range(256)]
+    if got == top:
         return v, True
-    if got == {tuple(not t for t in top)}:
+    if got == [not t for t in top]:
         return v, False
     return None
 

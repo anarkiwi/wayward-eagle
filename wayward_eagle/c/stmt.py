@@ -499,3 +499,30 @@ def fresh(base, taken):
     if base not in taken:
         return base
     return next(n for n in (f"{base}_{k}" for k in count(2)) if n not in taken)
+
+
+def guarded(items, f):
+    """``items`` with each ``if`` statement ``st``, outermost first and at every depth, and
+    ``rest`` (the statements after it when its then arm ends in a jump and it has no
+    ``else``, its other arm; else None) as ``f(st, rest)`` gives them back."""
+
+    def go(items):
+        out = list(items)
+        for i, st in enumerate(out):
+            if isinstance(st, c_ast.If):
+                rest = (
+                    None
+                    if block(st.iffalse) or not ends_in_jump(block(st.iftrue))
+                    else out[i + 1 :]
+                )
+                out[i], rest = f(st, rest)
+                out[i + 1 :] = out[i + 1 :] if rest is None else rest
+        return [visit(st) for st in out]
+
+    def visit(st):
+        if isinstance(st, c_ast.If):
+            els = None if st.iffalse is None else braced(go(block(st.iffalse)))
+            return c_ast.If(st.cond, braced(go(block(st.iftrue))), els, st.coord)
+        return rebuild(st, [go(sub) for sub in children(st)]) if children(st) else st
+
+    return go(items)
