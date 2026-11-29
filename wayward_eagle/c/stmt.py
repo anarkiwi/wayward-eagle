@@ -6,6 +6,7 @@ and jump to: the form :mod:`wayward_eagle.c.reduce` rewrites. Every nested body 
 from __future__ import annotations
 
 import weakref
+from collections import Counter
 from itertools import count
 
 from pycparser import c_ast
@@ -202,6 +203,16 @@ def targets(items):
     return set().union(*map(q.targets, items))
 
 
+def gotos(items):
+    """How many gotos of ``items``, nested ones included, jump to each label."""
+    return Counter(
+        n.name
+        for st in items
+        for n in q.walk(st)
+        if isinstance(n, c_ast.Goto) and isinstance(n.name, str)
+    )
+
+
 def labels(items):
     """The labels of ``items``, nested ones included."""
     return {st.name for st in walk(items) if isinstance(st, c_ast.Label)}
@@ -391,6 +402,22 @@ def swap(items, old, new):
     if items is old:
         return new
     return mapped(items, lambda sub: swap(sub, old, new))
+
+
+def apart(items, old, new):
+    """:func:`swap` for reading only: the statements not holding ``old`` shared, not
+    rebuilt, and ``items`` itself when it holds no ``old``."""
+    if items is old:
+        return new
+    out, hit = [], False
+    for st in items:
+        subs = children(st)
+        if subs:
+            got = [apart(sub, old, new) for sub in subs]
+            if any(g is not sub for g, sub in zip(got, subs)):
+                st, hit = rebuild(st, got), True
+        out.append(st)
+    return out if hit else items
 
 
 #: Expression nodes that compute a value from variables and constants alone.

@@ -24,7 +24,7 @@ from .refine import (
     step_of,
     widened,
 )
-from .stmt import block, braced, exprs_replaced, names_in, negate, swap, writes
+from .stmt import apart, block, braced, exprs_replaced, names_in, negate, swap, writes
 
 
 class _Counter(NamedTuple):
@@ -68,7 +68,7 @@ def _alone(items, lst, i, keep):
         for x in q.walk(n.expr)
         if isinstance(x, c_ast.ID)
     }
-    return names_in([lst[i]]) - names_in(swap(items, lst, rest)) - set(keep) - sized
+    return names_in([lst[i]]) - names_in(apart(items, lst, rest)) - set(keep) - sized
 
 
 def _sets(st):

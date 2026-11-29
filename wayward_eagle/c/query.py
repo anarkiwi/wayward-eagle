@@ -40,7 +40,11 @@ def walk(n, stop=()):
     while todo:
         c = todo.pop()
         yield c
-        todo += reversed([k for k in kids(c) if not isinstance(k, stop)])
+        got = kids(c) if isinstance(c, c_ast.Goto) else [k for _, k in c.children()]
+        if stop:
+            got = [k for k in got if not isinstance(k, stop)]
+        got.reverse()
+        todo += got
 
 
 def statements(n):

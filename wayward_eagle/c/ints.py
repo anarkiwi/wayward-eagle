@@ -5,9 +5,12 @@ by zero, bad shifts) as None."""
 
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import NamedTuple
 
 from pycparser import c_ast
+
+from .query import key
 
 #: The widths of ``int`` of the data models a result must hold in: a 16-bit target's, a host's.
 MODELS = (16, 32)
@@ -195,8 +198,29 @@ def constant(x):
 def truth(e, v, t, xs):
     """Whether ``e`` holds with variable ``v`` (of :class:`Int` ``t``) at each of ``xs``,
     None unless defined and the same in every one of :data:`MODELS`."""
-    runs = [[value(e, {v: (x, t)}, b) for x in xs] for b in MODELS]
+    got = _truth(_Tree(e), v, t, tuple(xs))
+    return None if got is None else list(got)
+
+
+class _Tree:
+    """An expression hashed and compared by its structure (:func:`~.query.key`)."""
+
+    __slots__ = ("e", "k")
+
+    def __init__(self, e):
+        self.e, self.k = e, key(e)
+
+    def __hash__(self):
+        return hash(self.k)
+
+    def __eq__(self, other):
+        return isinstance(other, _Tree) and self.k == other.k
+
+
+@lru_cache(maxsize=4096)
+def _truth(tree, v, t, xs):
+    runs = [[value(tree.e, {v: (x, t)}, b) for x in xs] for b in MODELS]
     if any(None in r for r in runs):
         return None
-    got = [[bool(x[0]) for x in r] for r in runs]
+    got = [tuple(bool(x[0]) for x in r) for r in runs]
     return got[0] if all(g == got[0] for g in got) else None
