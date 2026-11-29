@@ -14,15 +14,14 @@ from pycparser import c_ast
 
 from . import query as q
 from .carry import carried
-from .fold import folded
-from .joins import rejoined
 from .consts import specialised
 from .recut import recut as cut_again
 from .lockstep import lockstepped
-from .listflow import Graph, propagated, reachable, unstored
-from .refine import INT8, Rotation, refined, trimmed
-from .shifts import definition, helpers, is_helper, shifted
-from .sink import sunk
+from .finish import finished
+from .fold import folded
+from .listflow import Graph
+from .refine import INT8, Rotation, refined
+from .shifts import definition, helpers, is_helper
 from .stmt import (
     LABELS,
     arms,
@@ -789,21 +788,6 @@ def _returned(fd, piece, types, status):
     if piece.ret is None:
         return None if _returns_void(fd) or piece.name != fd.decl.name else fd.decl.type.type
     return status if piece.ret == STATUS else types[piece.ret]
-
-
-def finished(items, void, types, stops=None, typed=(None, None)):
-    """Statements ``items`` of a function (returning nothing when ``void``) refined
-    (:func:`~wayward_eagle.c.refine.refined`, rotated), copies propagated, single-use
-    temporaries folded (:func:`~wayward_eagle.c.fold.folded`; ``typed``: the type tree the
-    function returns and ``outer`` as it takes them), dead stores and unreached statements
-    dropped, trailing jumps trimmed and forward gotos left sunk
-    (:func:`~wayward_eagle.c.sink.sunk`)."""
-    local = set(types)
-    items = reachable(
-        lockstepped(Rotation(types, stops)(refined(items, local)), types, stops), stops
-    )
-    items = shifted(folded(propagated(items, types, stops), types, *typed, stops), types)
-    return rejoined(sunk(trimmed(unstored(items, local, stops), void)), local, typed[1])
 
 
 def declarators(unit):

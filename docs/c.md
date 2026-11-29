@@ -168,3 +168,4 @@ Modules the reducer is built from, each over bare `c_ast`:
 | `wayward_eagle.c.carry` | add-with-carry chains as exact `uint16_t` sums (`Carrier`, `carried`) |
 | `wayward_eagle.c.ints` | C integer arithmetic of constants and typed variables with a 16-bit or a 32-bit `int` |
 | `wayward_eagle.c.refine` | the readability rewrites ([refinement](rewrites.md#refinement)) |
+| `wayward_eagle.c.finish` | the last rewrites of each piece, in order (`finished`, [finishing](rewrites.md#finishing)) |
