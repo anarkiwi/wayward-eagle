@@ -171,6 +171,8 @@ Modules the reducer is built from, each over bare `c_ast`:
 | `wayward_eagle.c.carry` | add-with-carry chains as exact `uint16_t` sums (`Carrier`, `carried`) |
 | `wayward_eagle.c.ints` | C integer arithmetic of constants and typed variables with a 16-bit or a 32-bit `int` |
 | `wayward_eagle.c.refine` | the readability rewrites ([refinement](rewrites.md#refinement)) |
+| `wayward_eagle.c.split` | an `if` testing a comma under `&&` as statements under the first test (`split`, `parts`) |
+| `wayward_eagle.c.undo` | a step at the end of an `if` arm undone straight after the `if`, both dropped (`undone`, `step`, `safe`) |
 | `wayward_eagle.c.finish` | the last rewrites of each piece, in order (`finished`, [finishing](rewrites.md#finishing)) |
 | `wayward_eagle.c.derive` | piece parameters computed from the others a piece takes ([derived parameters](rewrites.md#preparing-and-finishing)) |
 | `wayward_eagle.c.naming` | pieces renamed by the caller's `name` callback |
