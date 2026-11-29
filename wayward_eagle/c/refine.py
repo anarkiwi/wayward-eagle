@@ -481,14 +481,13 @@ class Count(NamedTuple):
             for s in (n.left, n.right)
             if self.v in q.reads(s) and not isinstance(s, c_ast.ID)
         ]
-        consts, found, want = _consts(self.exit), [], [1] * len(seq) + [0]
+        consts, found, want = literals(self.exit), [], [1] * len(seq) + [0]
         for rank, f in enumerate(sides):
             vals = [self.values(f, x, types) for x in seq + [end]]
             for op, k in _candidates(vals) if None not in vals else ():
                 cond = c_ast.BinaryOp(op, f, constant(k))
                 if [self.values(cond, x, types) for x in seq + [end]] == want:
-                    key = (k not in consts, op == "!=", k < 0, rank > 0, len(op) > 1)
-                    found.append((key, cond))
+                    found.append((bound(op, k, consts, rank), cond))
         return min(found, key=lambda x: x[0])[1] if found else None
 
     def plain(self, cond, seq, end, types):
@@ -581,7 +580,15 @@ def _candidates(vals):
     return out
 
 
-def _consts(e):
+def bound(op, k, consts, rank=0, like=None):
+    """The sort key of comparison ``op`` against ``k`` read as a bound, least most readable:
+    ``k`` one of ``consts`` (the literals written), ``op`` the operator ``like`` it replaces,
+    an ordered comparison over ``!=``, ``k`` not negative, of ``rank`` 0 (the variable
+    itself), strict."""
+    return (k not in consts, op != like, op == "!=", k < 0, rank > 0, len(op) > 1)
+
+
+def literals(e):
     """The values of the integer literals in ``e``, negated under unary minus."""
     out = set()
     for n in q.walk(e):

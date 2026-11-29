@@ -165,7 +165,7 @@ Modules the reducer is built from, each over bare `c_ast`:
 
 | Module | What |
 |---|---|
-| `wayward_eagle.c.stmt` | the statement-list API: a body as nested statement lists (`block`, `braced`, `children`, `rebuild`, `remap`, `swap`, `dropped`, `heads`, `reheaded`), what they read and write (`names_in`, `reads_in`, `writes`, `own`, `assigned_first`, `order`), jumps (`ends_in_jump`, `is_jump`), `cost`, and builders (`iff`, `negate`, `call`, `returning`) |
+| `wayward_eagle.c.stmt` | the statement-list API: a body as nested statement lists (`block`, `braced`, `children`, `rebuild`, `remap`, `swap`, `dropped`, `heads`, `reheaded`, `guarded`), what they read and write (`names_in`, `reads_in`, `writes`, `own`, `assigned_first`, `order`), jumps (`ends_in_jump`, `is_jump`), `cost`, and builders (`iff`, `negate`, `call`, `returning`) |
 | `wayward_eagle.c.listflow` | the control flow graph of a statement list, keyed by statement position; liveness, available copies (of variables and integer constants), reachability; copy propagation, dead stores and unreached statements dropped |
 | `wayward_eagle.c.fold` | single-use temporaries folded into their use: what expressions read, store and change (`facts`, `clash`), integer types and value ranges of expressions (`Types`, `Bound`), the fold (`Folder`, `folded`) |
 | `wayward_eagle.c.carry` | add-with-carry chains as exact `uint16_t` sums (`Carrier`, `carried`) |
@@ -173,6 +173,8 @@ Modules the reducer is built from, each over bare `c_ast`:
 | `wayward_eagle.c.refine` | the readability rewrites ([refinement](rewrites.md#refinement)) |
 | `wayward_eagle.c.split` | an `if` testing a comma under `&&` as statements under the first test (`split`, `parts`) |
 | `wayward_eagle.c.undo` | a step at the end of an `if` arm undone straight after the `if`, both dropped (`undone`, `step`, `safe`) |
+| `wayward_eagle.c.ranges` | byte tests narrowed by the test of the same byte enclosing them (`ranged`, `simplest`) |
+| `wayward_eagle.c.cases` | adjacent `switch` arms of one body ending in a jump merged (`cased`, `merged`) |
 | `wayward_eagle.c.finish` | the last rewrites of each piece, in order (`finished`, [finishing](rewrites.md#finishing)) |
 | `wayward_eagle.c.derive` | piece parameters computed from the others a piece takes ([derived parameters](rewrites.md#preparing-and-finishing)) |
 | `wayward_eagle.c.naming` | pieces renamed by the caller's `name` callback |

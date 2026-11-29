@@ -189,6 +189,18 @@ reachability):
   one indexed by pure expressions not reading the array, no name in it `volatile` or of
   unknown type. An `if` left with only its `else` arm is negated; one left with no arm and
   a pure condition goes;
+- *byte tests narrowed* (`wayward_eagle.c.ranges`): under an `if` whose condition reads one
+  8-bit variable `v` alone (calling and storing nothing; `v` never addressed, not `volatile`),
+  defined and the same at each of `v`'s values in both models, a test of `v` alone in an arm
+  (an arm ending in a jump with no `else` has the statements after the `if` as its other
+  arm), reached before `v` is stored or a label is, in a nested list holding neither, is the
+  comparison `v OP k` (`OP` one of `<`, `<=`, `>`, `>=`, `==`, `!=`) of fewer nodes that agrees
+  with it at every value the outer test lets into that arm, in both models: a literal of the
+  test first, then its operator, an ordered comparison over `!=`, `k` not negative, strict.
+  A test holding at all of those values or at none stays;
+- *`switch` arms merged* (`wayward_eagle.c.cases`): adjacent arms of a `switch` whose bodies
+  are the same tree and end in a jump, with no fall into the next case in them, are one arm
+  holding all their labels in order (`case 3: case 4: { break; }`);
 - *carry chains as sums* (`wayward_eagle.c.carry`, unless `carries=False`), in each piece after
   it is finished, then temporaries folded again; each over locals typed `uint8_t` that one
   piece alone mentions and none takes, and kept only where it lowers the piece's cognitive

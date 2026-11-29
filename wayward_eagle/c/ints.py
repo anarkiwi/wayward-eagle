@@ -190,3 +190,13 @@ def constant(x):
     if x < 0:
         return c_ast.UnaryOp("-", constant(-x))
     return c_ast.Constant("int", str(x) if x < 10 else f"0x{x:X}")
+
+
+def truth(e, v, t, xs):
+    """Whether ``e`` holds with variable ``v`` (of :class:`Int` ``t``) at each of ``xs``,
+    None unless defined and the same in every one of :data:`MODELS`."""
+    runs = [[value(e, {v: (x, t)}, b) for x in xs] for b in MODELS]
+    if any(None in r for r in runs):
+        return None
+    got = [[bool(x[0]) for x in r] for r in runs]
+    return got[0] if all(g == got[0] for g in got) else None
