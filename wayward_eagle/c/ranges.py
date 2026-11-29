@@ -79,8 +79,9 @@ def _arm(items, v, t, xs):
 
 def simplest(cond, v, t, xs):
     """The comparison ``v OP k`` of fewer nodes than ``cond``, a test of byte ``v`` (type
-    ``t``) alone, agreeing with it at each of ``xs`` in every model, ranked by
-    :func:`~wayward_eagle.c.refine.bound` with ``cond``'s operator kept where it can be;
+    ``t``) alone, agreeing with it at each of ``xs`` in every model: one agreeing at every
+    value of ``t`` first, then ranked by :func:`~wayward_eagle.c.refine.bound` with
+    ``cond``'s operator kept where it can be;
     None when there is none or ``cond`` holds at all of ``xs`` or at none."""
     if q.calls(cond) or q.writes(cond):
         return None
@@ -90,11 +91,13 @@ def simplest(cond, v, t, xs):
     size = sum(1 for _ in q.walk(cond))
     consts = literals(cond)
     like = cond.op if isinstance(cond, c_ast.BinaryOp) else None
+    everywhere = truth(cond, v, t, _values(t))
     found = []
     for op, f in COMPARE.items():
         for k in _values(t):
             if [f(x, k) for x in xs] == want:
-                found.append((bound(op, k, consts, like=like), op, k))
+                exact = everywhere is not None and [f(x, k) for x in _values(t)] == everywhere
+                found.append(((not exact, bound(op, k, consts, like=like)), op, k))
     for _, op, k in sorted(found):
         got = c_ast.BinaryOp(op, c_ast.ID(v), constant(k))
         if sum(1 for _ in q.walk(got)) < size and truth(got, v, t, xs) == want:

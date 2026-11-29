@@ -87,13 +87,18 @@ def narrows(cc, src, want, types=None):
             "if (v1 > 0) { if (v1 != 0 && v1 < 0x40) w(2); }",
             "if (v1 > 0) { if (v1 < 0x40) w(2); }",
         ),
+        (
+            "if (v1 != 0x7F) { if ((int8_t)v1 <= -1) w(2); }",
+            "if (v1 != 0x7F) { if (v1 > 0x7F) w(2); }",
+        ),
     ],
 )
 def test_arms_narrow(cc, src, want):
     """A test in the ``else`` narrows to the values failing the outer test; the statements
     after an ``if`` whose arm leaves, with no ``else``, are its other arm; a test inside a
     loop and an ``if`` of another variable narrows, the loop storing nothing to the byte; of
-    the comparisons agreeing, the one with a literal of the test wins."""
+    the comparisons agreeing, the one with a literal of the test wins; one agreeing at every
+    value of the byte beats one agreeing only where the outer test lets it in."""
     assert narrows(cc, src, want)
 
 
