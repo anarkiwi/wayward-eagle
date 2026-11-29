@@ -137,14 +137,17 @@ formatter alone. `Generator` subclasses pycparser's `CGenerator`:
 ## Reducing
 
 `reduce_function(fd, noreturn=frozenset(), status=None, taken=frozenset(), outer=None, *,
-carries=True, recut=True)` rewrites a `FuncDef` ([rewrites](rewrites.md)) into `[FuncDef]`: the definitions of the
+carries=True, recut=True, name=None)` rewrites a `FuncDef` ([rewrites](rewrites.md)) into `[FuncDef]`: the definitions of the
 [helpers](rewrites.md#finishing) its pieces call first, the pieces (`static`) next and `fd`'s own last; `noreturn` names functions that never return, `status` is the type tree
 of exit codes (`int` by default), `taken` names the pieces may not take, and `outer` maps the
 names of file-scope objects and functions `fd` may mention to their declarators (a
 `c_ast.Decl`'s `type`: `TypeDecl`, `ArrayDecl`, `FuncDecl`), the types
 [single-use temporaries](rewrites.md#finishing) are folded by; `carries` and `recut`, both on by default, turn on
 [carry chains as sums](rewrites.md#finishing) and [labelled pieces cut
-again](rewrites.md#finishing). `fd` needs no unit: types
+again](rewrites.md#finishing); `name(parent, piece)`, when given, names each
+`static` piece (`parent` the name of `fd`, `piece` its `FuncDef`, statements of which keep
+the `coord` of those they were rebuilt from), a name that is no identifier, is taken or is
+None keeping the piece's own (`wayward_eagle.c.naming`). `fd` needs no unit: types
 come from its declarations (locals may be declared without initializers anywhere in the
 body) and `outer`; each statement's `coord` is kept on the statements moved or rebuilt, and
 never compared. `prototypes(functions)` gives the pieces' declarations (helpers aside),
@@ -169,3 +172,5 @@ Modules the reducer is built from, each over bare `c_ast`:
 | `wayward_eagle.c.ints` | C integer arithmetic of constants and typed variables with a 16-bit or a 32-bit `int` |
 | `wayward_eagle.c.refine` | the readability rewrites ([refinement](rewrites.md#refinement)) |
 | `wayward_eagle.c.finish` | the last rewrites of each piece, in order (`finished`, [finishing](rewrites.md#finishing)) |
+| `wayward_eagle.c.derive` | piece parameters computed from the others a piece takes ([derived parameters](rewrites.md#preparing-and-finishing)) |
+| `wayward_eagle.c.naming` | pieces renamed by the caller's `name` callback |
