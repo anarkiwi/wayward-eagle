@@ -4,6 +4,8 @@ off (docs/rewrites.md)."""
 
 from __future__ import annotations
 
+import copy
+
 from pycparser import c_ast
 
 from . import query as q
@@ -39,9 +41,13 @@ def _cancelled(st, after, known):
     hits = [e is not None and q.equal(e[0], undo[0]) and e[1] == -undo[1] for e in ends]
     if not any(hits):
         return None
-    new = []
+    new, used = [], False
     for arm, hit in zip(arms, hits):
-        new.append(arm[:-1] if hit else arm if ends_in_jump(arm) else [*arm, after])
+        if hit or ends_in_jump(arm):
+            new.append(arm[:-1] if hit else arm)
+        else:
+            new.append([*arm, copy.deepcopy(after) if used else after])
+            used = True
     if not new[0] and new[1]:
         return [c_ast.If(negate(st.cond), braced(new[1]), braced([]), st.coord)]
     if not new[0] and pure(st.cond):
