@@ -20,7 +20,7 @@ from .consts import specialised
 from .recut import recut as cut_again
 from .lockstep import lockstepped
 from .listflow import Graph, propagated, reachable, unstored
-from .refine import Rotation, refined, trimmed
+from .refine import INT8, Rotation, refined, trimmed
 from .shifts import definition, helpers, is_helper, shifted
 from .sink import sunk
 from .stmt import (
@@ -701,30 +701,39 @@ def reduce_function(
 
 # pylint: disable-next=too-many-locals
 def _reduce(fd, taken, context):
-    """:func:`reduce_function`'s first cut (``context``: noreturn, status, outer, carries)."""
+    """:func:`reduce_function`'s first cut (``context``: noreturn, status, outer, carries), with
+    each ``int8_t`` counter (:func:`~.refine.narrowed`) a piece takes kept a byte."""
     noreturn, status, outer, carries = context
     status = status if status is not None else _named_type(["int"])
     params = _params(fd)
-    types = dict(params)
+
+    def normal():
+        types = dict(params)
+        return types, _normal(block(copy.copy(fd.body)), types)
+
+    def stops(st):
+        return isinstance(st, c_ast.FuncCall) and q.callee(st) in noreturn
+
     try:
-        body = _normal(block(copy.copy(fd.body)), types)
+        types, body = normal()
         if q.addressed(fd.body) & set(types):
             raise Unsupported("a local's address is taken")
         if any(isinstance(n, c_ast.Goto) and not isinstance(n.name, str) for n in q.walk(fd.body)):
             raise Unsupported("a computed goto")
     except Unsupported:
         return [fd]
-    names = [n for n, _ in params]
-
-    def stops(st):
-        return isinstance(st, c_ast.FuncCall) and q.callee(st) in noreturn
-
-    name = fd.decl.name
-    body = Rotation(types, stops, widen=True)(refined(body, set(types)))
-    body = lockstepped(body, types, stops, widen=set(n for n, _ in params))
+    names, name, shown = [n for n, _ in params], fd.decl.name, set()
     taken = frozenset(taken) | {n.name for n in q.walk(fd.body) if isinstance(n, c_ast.ID)}
-    fn = Function(names, set(types) - set(names), _returns_void(fd), stops, taken)
-    pieces, secs, temps = reduced(body, name, fn)
+    while True:
+        types, body = (types, body) if not shown else normal()
+        rot = Rotation(types, stops, widen=True, keep=frozenset(names), shown=frozenset(shown))
+        body = lockstepped(rot(refined(body, set(types))), types, stops, set(names), shown)
+        fn = Function(names, set(types) - set(names), _returns_void(fd), stops, taken)
+        pieces, secs, temps = reduced(body, name, fn)
+        passed = {a for p in pieces if p.name != name for a in p.args if types[a] is INT8}
+        if not passed:
+            break
+        shown |= passed
     pieces = joined(pieces, fn._replace(params=names))
     types.update({t: copy.deepcopy(status) for t in temps})
     outer = dict(outer or {})

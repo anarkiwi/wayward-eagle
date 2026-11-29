@@ -11,7 +11,19 @@ from pycparser import c_ast
 from . import query as q
 from .ints import MODELS, constant, type_of, value
 from .listflow import Graph
-from .refine import INT, Count, _comma, _init, _loops, _widens, step_of, widened
+from .refine import (
+    INT,
+    Count,
+    _comma,
+    _init,
+    _loops,
+    _widens,
+    exposed,
+    narrowed,
+    plain,
+    step_of,
+    widened,
+)
 from .stmt import block, braced, exprs_replaced, names_in, negate, swap, writes
 
 
@@ -24,17 +36,19 @@ class _Counter(NamedTuple):
     values: list[int]
 
 
-def lockstepped(items, types, stops=None, widen=None):
+def lockstepped(items, types, stops=None, widen=None, shown=frozenset()):
     """``items`` with every ``for`` loop whose counters fold into one folded
     (:func:`_folded`); ``types`` the variables' type trees, ``stops`` noreturn calls; when
-    ``widen`` (names that must keep their type), a counter it lacks may become ``int``."""
+    ``widen`` (names that must keep their type), a counter it lacks may be
+    :func:`~.refine.narrowed` (``shown`` those taken as :func:`~.refine.exposed`) or else
+    become ``int``."""
     failed = set()
     while True:
         graph = Graph(items, stops)
         for lst, i, st in _loops(items):
             if id(st) not in failed:
                 wide = None if widen is None else _alone(items, lst, i, widen)
-                got = _folded(graph, lst, i, types, wide)
+                got = _folded(graph, lst, i, types, (wide, shown))
                 if got is not None:
                     items = swap(items, lst, got)
                     break
@@ -62,15 +76,18 @@ def _sets(st):
     return isinstance(st, c_ast.Assignment) and len(q.writes(st)) == 1 == len(names_in([st]))
 
 
-def _folded(graph, lst, i, types, wide=None):
+def _folded(graph, lst, i, types, wide=(None, frozenset())):
     """List ``lst`` with its loop ``i`` counting one counter stepped by one and the others,
-    dead after it, that counter's affine functions in their reads; or None."""
+    dead after it, that counter's affine functions in their reads; or None. ``wide``: the
+    counters that may change type, and those taken as :func:`~.refine.exposed`."""
     st, counters = lst[i], _counters(lst, i, types)
     if counters is None:
         return None
     after = graph.live_in(graph.after[(id(lst), i)])
     v = st.init.lvalue.name
-    scope = _Scope(after, types, wide or set())
+    body = block(st.stmt)
+    shown = {w for w in counters if w in wide[1] or exposed({w}, body)}
+    scope = _Scope(after, types, wide[0] or set(), shown)
     plans = [_plan(counters, u, v, scope) for u in sorted(counters)]
     plans = [p for p in plans if p is not None and p[1]]
     if not plans:
@@ -80,10 +97,10 @@ def _folded(graph, lst, i, types, wide=None):
 
 def _rebuilt(lst, i, counters, plan, types):
     """List ``lst`` with its loop ``i`` (of ``counters``) counting as ``plan`` has it, its
-    counter's type in ``types`` ``int`` when it widens."""
-    st, (_, fits, u, cond, wide) = lst[i], plan
-    if wide:
-        types[u] = INT
+    counter's type in ``types`` the plan's new one when it has one."""
+    st, (_, fits, u, cond, retype) = lst[i], plan
+    if retype is not None:
+        types[u] = retype
     keep = [counters[w].count.step for w in counters if w not in fits]
     body = exprs_replaced(block(st.stmt), lambda n: fits.get(n.name) if _read(n) else None)
     init = st.init if counters[u].at is None else lst[counters[u].at]
@@ -176,19 +193,21 @@ def _values(count, t, bits, runs):
 
 
 class _Scope(NamedTuple):
-    """What a loop's plan may use: the variables live ``after`` it, their ``types``, and
-    those that may widen to ``int`` (``wide``)."""
+    """What a loop's plan may use: the variables live ``after`` it, their ``types``, those
+    that may change type (``wide``) and the counters :func:`~.refine.exposed` (``shown``)."""
 
     after: set
     types: dict
     wide: set
+    shown: set
 
 
 def _plan(counters, u, v, scope):
-    """``(rank, {w: expression of u}, u, condition, widens)`` of the loop counting ``u``
-    (its own ``v``), stepped by one, its condition :meth:`Count.head` of ``u`` alone (``u``
-    an ``int`` when ``scope`` lets it and only that keeps it from wrapping); every other
-    counter dead after the loop and affine in ``u`` folded into its reads; or None."""
+    """``(rank, {w: expression of u}, u, condition, new type or None)`` of the loop counting
+    ``u`` (its own ``v``), stepped by one, its condition :meth:`Count.head` of ``u`` alone
+    (``u`` :func:`~.refine.narrowed`, else an ``int``, when ``scope`` lets it and its head
+    would wrap); every other counter dead after the loop and affine in ``u`` folded into its
+    reads; or None."""
     me = counters[u]
     seq, end = me.values[:-1], me.values[-1]
     if not _by_one(seq, type_of(scope.types.get(u), MODELS[0])):
@@ -200,11 +219,26 @@ def _plan(counters, u, v, scope):
     ts = [type_of(scope.types.get(u), b) for b in MODELS]
     cond = count.head(seq, end, ts)
     widen = u in scope.wide and u not in scope.after
-    got = widened(count, seq) if widen and not (cond and count.plain(cond, seq, end, ts)) else None
-    cond = cond if got is None else got
+    retype, bounded = None, False
+    if widen and not (cond and count.plain(cond, seq, end, ts)):
+        shown = bool(scope.shown & ({u} | set(fits)))
+        cond, retype, bounded = _retyped(count, (seq, end), ts, cond, shown)
     if cond is None:
         return None
-    return (len(fits), cond.op != "!=", u == v), fits, u, cond, got is not None
+    return (len(fits), bounded or cond.op != "!=", u == v), fits, u, cond, retype
+
+
+def _retyped(count, run, ts, cond, shown):
+    """``(condition, new type or None, whether it leaves past its values unwrapped)`` of the
+    counter ``count`` running ``run`` (``(values, after)``, of types ``ts``) whose head
+    ``cond`` wraps or is missing: :func:`~.refine.narrowed` (``shown`` whether exposed), else
+    :func:`~.refine.widened` to ``int``, else ``cond`` as it is."""
+    seq = run[0]
+    got = narrowed(count, run, ts, cond, shown)
+    if got is not None:
+        return (*got, plain(seq[:-1], seq[-1]))
+    wide = widened(count, seq)
+    return (cond, None, False) if wide is None else (wide, INT, False)
 
 
 def _by_one(seq, t):

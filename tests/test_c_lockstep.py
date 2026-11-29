@@ -91,13 +91,14 @@ def test_counters_promoted_past_int_stay(cc):
 )
 def test_a_wrapping_counter_behaves(tmp_path, start, stride, last, index):
     """A counter wrapping mod 256 beside one counting down to zero runs the same values
-    in the same order, the loop counting the index alone, an ``int`` down to 0."""
+    in the same order, the loop counting the index alone, a byte passed to a call leaving
+    past 0."""
     src = (
         f"void f(void) {{ uint8_t v = 0x{start:X}; uint8_t u = {index}; for (;;) {{ w(v); w(u);"
         f" if (v == 0x{last:X}) break; v = v - 0x{stride:X}; u = u - 1; }} }}"
     )
     got = body(behaves(tmp_path, src))
-    assert f"for (int u = {index}; u >= 0; u = u - 1)" in got
+    assert f"for (uint8_t u = {index}; u != 0xFF; u = u - 1)" in got
 
 
 LOOP8 = "for (;;) { w(v); w(u); if (v == 0) break; v = v - 0x31; u = u - 1; }"
@@ -114,10 +115,11 @@ LOOP8 = "for (;;) { w(v); w(u); if (v == 0) break; v = v - 0x31; u = u - 1; }"
             "void f(void)",
             "u < 3",
         ),
-        (f"uint8_t v = 0x62, u = 2; {LOOP8}", "void f(void)", "for (int u = 2; u >= 0;"),
+        (f"uint8_t v = 0x62, u = 2; {LOOP8}", "void f(void)", "for (uint8_t u = 2; u != 0xFF;"),
     ],
 )
 def test_counters_that_keep_their_type(cc, src, sig, want):
     """A parameter, a counter read before its last init or under ``sizeof`` keeps its type;
-    one read after the loop keeps the loop; else it widens."""
+    one read after the loop keeps the loop; else, passed to a call, it leaves past zero as a
+    byte."""
     assert want in reduced(cc, src, sig)
