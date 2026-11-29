@@ -175,6 +175,20 @@ reachability):
   `asr8`'s definition (the 6502's `EOR #$FF; LSR; EOR #$FF`) and `helpers(functions)` names
   those a function's pieces call; `reduce_function` returns their definitions (`is_helper`)
   before its pieces, and `reduce_unit` keeps each with the first function calling it;
+- *comma conditions split* (`wayward_eagle.c.split`): an `if` with no `else` whose condition
+  is `A && (S, B)` becomes `if (A) { S; if (B) T }`, the expressions `S` of the comma
+  statements in order; `!(A || (S, B))` is `!A && !(S, B)`, and `!(S, B)` tests `!B` after
+  `S`. Each expression is evaluated once, in the same order and under the same tests; a
+  chain of such operands splits in turn;
+- *undone steps* (`wayward_eagle.c.undo`): an `if` an arm of which ends in a step
+  `L = L + k` (`k + L`, `L - k`, `+=`, `-=`, `++`, `--`; `k` an integer literal), followed
+  straight away by the step of `L` by `-k`, has both go, the undo put at the end of each
+  other arm control falls off (an empty `else` arm given it, an arm ending in a jump
+  nothing); `L` is a local, or a file-scope object of `outer`, of an unsigned integer type
+  in both data models (so the steps cancel modulo its width), or an element of an array of
+  one indexed by pure expressions not reading the array, no name in it `volatile` or of
+  unknown type. An `if` left with only its `else` arm is negated; one left with no arm and
+  a pure condition goes;
 - *carry chains as sums* (`wayward_eagle.c.carry`, unless `carries=False`), in each piece after
   it is finished, then temporaries folded again; each over locals typed `uint8_t` that one
   piece alone mentions and none takes, and kept only where it lowers the piece's cognitive

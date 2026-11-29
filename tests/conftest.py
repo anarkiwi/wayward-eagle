@@ -127,3 +127,9 @@ def reduced(cc, src, sig="void f(void)"):
     """The rendered C of ``src``'s function reduced (not run: it may not end)."""
     got = r.reduce_function(cc.fn(src, sig), {"trap"})
     return " ".join(render.render(r.prototypes(got) + got).split())
+
+
+def own(text):
+    """Function ``void f(void)`` of :func:`behaves`'s reduced program ``text`` (up to the
+    driver), on one line."""
+    return " ".join(text[text.index("void f(void) {") : text.index("#include")].split())
