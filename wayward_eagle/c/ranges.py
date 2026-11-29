@@ -85,21 +85,31 @@ def simplest(cond, v, t, xs):
     None when there is none or ``cond`` holds at all of ``xs`` or at none."""
     if q.calls(cond) or q.writes(cond):
         return None
-    want = truth(cond, v, t, xs)
+    every = _values(t)
+    everywhere = truth(cond, v, t, every)
+    want = truth(cond, v, t, xs) if everywhere is None else [everywhere[x - every[0]] for x in xs]
     if want is None or all(want) or not any(want):
         return None
     size = sum(1 for _ in q.walk(cond))
     consts = literals(cond)
     like = cond.op if isinstance(cond, c_ast.BinaryOp) else None
-    everywhere = truth(cond, v, t, _values(t))
     found = []
-    for op, f in COMPARE.items():
-        for k in _values(t):
-            if [f(x, k) for x in xs] == want:
-                exact = everywhere is not None and [f(x, k) for x in _values(t)] == everywhere
-                found.append(((not exact, bound(op, k, consts, like=like)), op, k))
+    for op, k in _agreeing(xs, want, every):
+        exact = everywhere is not None and _agrees(COMPARE[op], k, every, everywhere)
+        found.append(((not exact, bound(op, k, consts, like=like)), op, k))
     for _, op, k in sorted(found):
         got = c_ast.BinaryOp(op, c_ast.ID(v), constant(k))
         if sum(1 for _ in q.walk(got)) < size and truth(got, v, t, xs) == want:
             return got
     return None
+
+
+def _agreeing(xs, want, every):
+    """``(op, k)`` of each comparison ``x OP k``, ``k`` one of ``every``, holding at each of
+    ``xs`` as ``want`` says."""
+    return [(op, k) for op, f in COMPARE.items() for k in every if _agrees(f, k, xs, want)]
+
+
+def _agrees(f, k, xs, want):
+    """Whether ``f(x, k)`` is ``want``'s entry at each of ``xs``."""
+    return all(f(x, k) == w for x, w in zip(xs, want))

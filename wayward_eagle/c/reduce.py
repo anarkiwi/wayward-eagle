@@ -26,6 +26,7 @@ from .refine import INT8, Rotation, refined
 from .shifts import definition, helpers, is_helper
 from .stmt import (
     args_dropped,
+    apart,
     LABELS,
     arms,
     assigned,
@@ -37,6 +38,7 @@ from .stmt import (
     cost,
     ends_in_jump,
     fresh,
+    gotos,
     iff,
     is_fallthrough,
     is_goto,
@@ -299,16 +301,18 @@ def _site(xname, site, codes):
 
 
 def _extraction(  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
-    xname, chunk, rest, fn, same=frozenset(), graph=None
+    xname, chunk, rest, fn, same=frozenset(), graph=None, outside=None
 ):
     """``(call site, piece, status variable)`` of extracting ``chunk`` to ``xname`` from a
     function whose other statements are ``rest`` (control flow ``graph``), or None when a
     goto crosses its edge, it falls into the next case, returns a value, or sets more than
-    one variable live on leaving it, or one and leaves early to elsewhere than its end."""
+    one variable live on leaving it, or one and leaves early to elsewhere than its end;
+    ``outside``: None, or the labels the gotos of ``rest`` jump to."""
     kinds = _kinds(chunk, At(fn.noreturn))
     used = names_in(rest) if graph is None else graph.leaving(chunk)
     outs = sorted(writes(chunk) & used & fn.local)
-    if kinds is None or labels(chunk) & targets(rest) or targets(chunk) - labels(chunk):
+    outside = targets(rest) if outside is None else outside
+    if kinds is None or labels(chunk) & outside or targets(chunk) - labels(chunk):
         return None
     kinds -= same
     if "return" in kinds and not fn.void:
@@ -338,8 +342,11 @@ def _best(name, items, fn):
     (:func:`_extraction`) saves the most cognitive complexity, its call site counted, or
     None when none saves any."""
     best, gain, graph = None, 0, Graph(items, fn.noreturn)
-    for chunk, depth, same in _blocks(items, 0, frozenset({"return"} if fn.void else ())):
-        got = _extraction(name, chunk, swap(items, chunk, []), fn, same, graph)
+    blocks = list(_blocks(items, 0, frozenset({"return"} if fn.void else ())))
+    seen, jumps = Counter(id(chunk) for chunk, _, _ in blocks), gotos(items)
+    for chunk, depth, same in blocks:
+        outside = set(jumps - gotos(chunk)) if seen[id(chunk)] == 1 else None
+        got = _extraction(name, chunk, apart(items, chunk, []), fn, same, graph, outside)
         if got is not None:
             g = cost(chunk, depth) - cost(got[1].items) - cost(got[0], depth)
             if g > gain:

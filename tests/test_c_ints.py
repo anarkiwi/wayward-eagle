@@ -93,3 +93,14 @@ def test_constants_are_spelled_as_written_here():
     assert ints.constant(9).value == "9" and ints.constant(255).value == "0xFF"
     neg = ints.constant(-1)
     assert isinstance(neg, c_ast.UnaryOp) and neg.op == "-" and neg.expr.value == "1"
+
+
+def test_truth_tables_are_shared_by_equal_trees_not_by_callers():
+    """Equal expressions share a table; a caller changing its copy changes no other's."""
+    xs = range(256)
+    got = ints.truth(expr("v < 0x80"), "v", U8, xs)
+    assert got == [x < 0x80 for x in xs]
+    got[0] = None
+    assert ints.truth(expr("v < 0x80"), "v", U8, xs)[0] is True
+    assert ints.truth(expr("v < 0x40"), "v", U8, xs) == [x < 0x40 for x in xs]
+    assert ints.truth(expr("v << 9"), "v", U8, xs) is None

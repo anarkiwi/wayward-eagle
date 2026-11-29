@@ -13,6 +13,7 @@ from . import query as q
 from .listflow import Graph, true
 from .ints import MODELS, Int, constant, promoted, type_of, value
 from .stmt import (
+    apart,
     arms,
     block,
     braced,
@@ -638,7 +639,9 @@ class Rotation:
         ):
             return None
         rest = lst[:j] + lst[j + 1 : i] + lst[i + 1 :]
-        plan = self._plan(count, body, not live and count.v not in names_in(swap(items, lst, rest)))
+        plan = self._plan(
+            count, body, not live and count.v not in names_in(apart(items, lst, rest))
+        )
         if plan is None:
             return None
         loop = c_ast.For(lst[j], plan[0], _comma(steps), braced(body), lst[i].coord)
