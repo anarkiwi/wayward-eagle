@@ -99,13 +99,13 @@ def test_while_loops_that_are_not_counted_stay(cc):
 
 def test_an_exit_test_before_the_step_moves_to_the_head(tmp_path):
     """``v = 2; for (;;) { ...; if (v == 0) break; v = v - 1; }``: ``v`` runs 2, 1, 0 and
-    would be 255 after another step: ``v`` alone mentioned there, it is an ``int`` and the
-    head tests ``v >= 0``."""
+    would be 255 after another step: ``v`` alone mentioned there but passed to a call, it
+    stays a byte and the head tests ``v != 0xFF``."""
     got = behaves(
         tmp_path,
         "void f(void) { uint8_t v = 2; for (;;) { w(v); if (v == 0) break; v = v - 1; } }",
     )
-    assert "for (int v = 2; v >= 0; v = v - 1) { w(v); }" in body(got)
+    assert "for (uint8_t v = 2; v != 0xFF; v = v - 1) { w(v); }" in body(got)
 
 
 def test_a_counter_tested_through_a_cast_keeps_its_cast(tmp_path):
@@ -218,7 +218,7 @@ def test_steps_of_other_variables_are_the_for_step(cc):
     """Steps after the exit test that store other variables dead after the loop join the
     ``for`` step; one live after it keeps the loop."""
     src = "uint8_t v = 0x62, u = 2; do { w(u); } while (v >= 0x31 && (v = v - 0x31, u = u - 2, 1));"
-    assert "for (int v = 0x62; v >= 0; v = v - 0x31, u = u - 2)" in reduced(cc, src)
+    assert "for (int8_t v = 0x62; v >= 0; v = v - 0x31, u = u - 2)" in reduced(cc, src)
     assert "for (;;)" in reduced(cc, src + " w(u);")
 
 
@@ -241,7 +241,7 @@ def test_a_loop_whose_tail_always_leaves_is_a_loop_then_its_tail(tmp_path):
         " if (p > 1) { w(p); break; } return; } z(); }",
     )
     assert (
-        "for (int v = 1; v >= 0; v = v - 1) { x(); } y(); if (p <= 1) { return; } w(p);"
+        "for (int8_t v = 1; v >= 0; v = v - 1) { x(); } y(); if (p <= 1) { return; } w(p);"
         " z(); }" in body(got)
     )
 

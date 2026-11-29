@@ -34,6 +34,8 @@ from .stmt import (
 )
 
 INT = c_ast.TypeDecl(None, [], None, c_ast.IdentifierType(["int"]))
+INT8 = c_ast.TypeDecl(None, [], None, c_ast.IdentifierType(["int8_t"]))
+SBYTE = Int(8, True)
 ORDERED = ("<", ">", "<=", ">=", "==", "!=")
 
 
@@ -437,15 +439,18 @@ class Count(NamedTuple):
     step: c_ast.Node
     exit: c_ast.Node
 
-    def stepped(self, x, t, bits):
-        """The value of ``v`` (``x``, of type ``t``) after ``step``, None when undefined."""
+    def stepped(self, x, t, bits, exact=False):
+        """The value of ``v`` (``x``, of type ``t``) after ``step``, None when undefined (or,
+        when ``exact``, when ``t`` holds no such value)."""
         step, v = self.step, c_ast.ID(self.v)
         if isinstance(step, c_ast.UnaryOp):
             e = c_ast.BinaryOp(step.op[-1], v, c_ast.Constant("int", "1"))
         else:
             e = step.rvalue if step.op == "=" else c_ast.BinaryOp(step.op[:-1], v, step.rvalue)
         got = value(e, {self.v: (x, t)}, bits)
-        return None if got is None else t.wrap(got[0])
+        if got is None or (exact and not t.holds(got[0])):
+            return None
+        return t.wrap(got[0])
 
     def sequence(self, t, bits, limit=None):
         """``(values, after)``: the values ``v`` (type ``t``) holds on each run of the body
@@ -507,16 +512,55 @@ def plain(seq, end):
     return all(a < b for a, b in pairs) or all(a > b for a, b in pairs)
 
 
-def widened(count, seq):
-    """:meth:`Count.head` of ``count`` over ``int`` (in each model), when stepping it there
-    gives ``seq`` and then a value they all rise or fall to; else None."""
-    wide = [Int(b, True) for b in MODELS]
-    runs = [[count.stepped(x, w, b) for x in seq] for b, w in zip(MODELS, wide)]
+def widened(count, seq, wide=None):
+    """:meth:`Count.head` of ``count`` over ``wide`` (one type per model, ``int`` by default)
+    when they hold ``seq``, and stepping it there gives ``seq`` and then a value they hold
+    that all rise or fall to; else None."""
+    wide = wide or [Int(b, True) for b in MODELS]
+    if not all(w.holds(x) for w in wide for x in seq):
+        return None
+    runs = [[count.stepped(x, w, b, True) for x in seq] for b, w in zip(MODELS, wide)]
     if None in runs[0] or runs[0] != runs[1] or runs[0][:-1] != seq[1:]:
         return None
     if not plain(seq, runs[0][-1]):
         return None
     return count.head(seq, runs[0][-1], wide)
+
+
+def narrowed(count, run, types, cond, shown):
+    """``(head condition, type tree or None)`` of a byte counter ``count`` running ``run``
+    (``(values, after)``) whose head ``cond`` (over ``types``, one per model, None for none)
+    wraps or is missing: an ``int8_t`` counting the values and leaving at the value past
+    them when it is not ``shown`` (:func:`exposed`) and holds them; else ``v != after`` over
+    its own type; else None."""
+    seq, end = run
+    if any(t.bits != 8 for t in types):
+        return None
+    if not shown:
+        got = widened(count, seq, [SBYTE] * len(MODELS))
+        if got is not None:
+            return got, INT8
+    if cond is None:
+        return None
+    ne = c_ast.BinaryOp("!=", c_ast.ID(count.v), constant(end))
+    vals = [count.values(ne, x, types) for x in seq + [end]]
+    return (ne, None) if vals == [1] * len(seq) + [0] else None
+
+
+def exposed(names, nodes):
+    """Whether one of ``names`` is read by an array subscript or a call's argument in
+    ``nodes``: a value passed out of the loop, or an index."""
+    for n in nodes:
+        for x in q.walk(n):
+            if isinstance(x, c_ast.ArrayRef):
+                parts = [x.subscript]
+            elif isinstance(x, c_ast.FuncCall):
+                parts = q.arguments(x)
+            else:
+                continue
+            if any(q.reads(e) & names for e in parts):
+                return True
+    return False
 
 
 def _candidates(vals):
@@ -550,11 +594,13 @@ def _consts(e):
 
 class Rotation:
     """Loops whose exit test precedes the steps ending their body, as ``for`` loops testing
-    at the head (:meth:`rotated`); ``types`` the variables' type trees, each widened to
-    ``int`` when only that gives a head test and ``widen``; ``stops`` noreturn calls."""
+    at the head (:meth:`rotated`); ``types`` the variables' type trees, a byte counter whose
+    test would wrap :func:`narrowed` (or else widened to ``int``) when ``widen`` and it is not
+    in ``keep``, ``shown`` those taken as :func:`exposed`; ``stops`` noreturn calls."""
 
-    def __init__(self, types, stops=None, widen=False):
+    def __init__(self, types, stops=None, widen=False, keep=frozenset(), shown=frozenset()):
         self.types, self.stops, self.widen = types, stops, widen
+        self.keep, self.shown = keep, shown
 
     def __call__(self, items):
         """``items`` with every loop that rotates rotated."""
@@ -585,7 +631,7 @@ class Rotation:
         ):
             return None
         rest = lst[:j] + lst[j + 1 : i] + lst[i + 1 :]
-        plan = self._plan(count, not live and count.v not in names_in(swap(items, lst, rest)))
+        plan = self._plan(count, body, not live and count.v not in names_in(swap(items, lst, rest)))
         if plan is None:
             return None
         loop = c_ast.For(lst[j], plan[0], _comma(steps), braced(body), lst[i].coord)
@@ -608,34 +654,43 @@ class Rotation:
             return None
         return body, steps, Count(v, lst[j].rvalue, mine[0], exit_), j
 
-    def _plan(self, count, alone):
-        """``(head condition, last value)`` of ``count``, its values the same in each model
-        (as many as with a 16-bit ``int``), or None; its variable widened to ``int`` when
-        ``alone`` (mentioned by nothing else) and only that gives a condition or one that does
-        not wrap."""
+    def _plan(self, count, body, alone):
+        """``(head condition, last value)`` of ``count`` (its loop's body ``body``), its values
+        the same in each model (as many as with a 16-bit ``int``), or None. When ``alone``
+        (mentioned by nothing else), not kept and its head is missing or wraps, its variable
+        is :func:`narrowed` (:func:`exposed` in ``body`` or shown), else widened to ``int``
+        when that gives a condition or one that does not wrap."""
+        alone = alone and count.v not in self.keep
+        shown = count.v in self.shown or exposed({count.v}, body)
         types = [type_of(self.types.get(count.v), b) for b in MODELS]
         first = count.sequence(types[0], MODELS[0])
         if first is None or count.sequence(types[1], MODELS[1], len(first[0])) != first:
             return None
         seq, end = first
         cond = count.head(seq, end, types)
-        wide = [Int(b, True) for b in MODELS]
-        if cond is None and self.widen and alone and all(map(_widens, types, MODELS)):
-            runs = [count.sequence(w, b, len(seq)) for b, w in zip(MODELS, wide)]
-            if None not in runs and all(r[0] == seq for r in runs):
-                cond = count.head(seq, runs[0][1], wide)
-                if cond is not None:
-                    self.types[count.v] = INT
-        elif (
-            not count.plain(cond, seq, end, types)
-            and self.widen
-            and alone
-            and all(map(_widens, types, MODELS))
-        ):
-            got = widened(count, seq)
-            if got is not None:
-                cond, self.types[count.v] = got, INT
+        if self.widen and alone and all(map(_widens, types, MODELS)):
+            if cond is None or not count.plain(cond, seq, end, types):
+                got = narrowed(count, first, types, cond, shown) or self._wide(count, seq, cond)
+                if got is not None:
+                    cond, t = got
+                    if t is not None:
+                        self.types[count.v] = t
         return None if cond is None else (cond, seq[-1])
+
+    @staticmethod
+    def _wide(count, seq, cond):
+        """``(head condition, INT)`` of ``count`` (values ``seq``, head ``cond`` or None) over
+        ``int``: counted the same way there when it has no head, else :func:`widened`; or
+        None."""
+        if cond is None:
+            wide = [Int(b, True) for b in MODELS]
+            runs = [count.sequence(w, b, len(seq)) for b, w in zip(MODELS, wide)]
+            if None in runs or not all(r[0] == seq for r in runs):
+                return None
+            got = count.head(seq, runs[0][1], wide)
+        else:
+            got = widened(count, seq)
+        return None if got is None else (got, INT)
 
 
 def _comma(exprs):

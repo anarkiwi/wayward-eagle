@@ -78,16 +78,26 @@ Each candidate is checked by evaluation, and the one kept prefers, in order: a l
 appears in `x`, an ordered comparison over `!=`, a literal not below zero, `v` over another
 side, a strict comparison.
 So `v = 2; for (;;) { ..; if (v == 0) break; v = v - 1; }` over a `uint8_t` gives
-`v < 3` after extraction (and `int` below before it), and
+`v < 3` after extraction (and `int8_t` below before it), and
 `do { .. } while ((int8_t)v > 0 && (v = v - 1, 1))` from 2 gives `(int8_t)v >= 0` there.
 
 When no candidate exists (the values wrap to one already taken: `v = 0`, step 2, exit at
 `0xFE`), or the values with `e` neither rise nor fall (a count down to 0 wrapping to the
-top), and, before extraction, nothing but the loop and its init mentions `v`, it is dead
-after the loop, never under `sizeof`, and its type promotes to `int` in both models, `v` is
-declared `int`: each read gives the value it gave (the promoted one), and the sequence,
-recomputed in `int`, must hold the same values; the head then tests the unwrapped values
-(`v <= 0xFE`, or `v >= 0` from 2 down), and where one existed must then rise or fall.
+top), and, before extraction, nothing but the loop and its init mentions `v`, it is no
+parameter, dead after the loop, never under `sizeof`, and its type promotes to `int` in both
+models, `v` is retyped (`refine.narrowed`), each read giving the value it gave:
+
+1. a byte not *exposed* (`refine.exposed`: read by no call's argument and no array
+   subscript in the body, and taken as a parameter by no piece cut from it) is an `int8_t`
+   when that type holds its values and the value one step past them, the step exact there
+   in both models and the values rising or falling to it: `for (int8_t v = 2; v >= 0; v = v - 1)`;
+   a piece taking a counter so retyped as a parameter has the function cut again with it
+   exposed;
+2. else a byte keeps its type and leaves at `v != e`, `e` the value past its last:
+   `for (uint8_t v = 2; v != 0xFF; v = v - 1)`;
+3. else `v` is declared `int` when the sequence, recomputed in `int`, holds the same values;
+   the head then tests the unwrapped values (`v <= 0xFE`), and where one existed must then
+   rise or fall.
 
 ## Preparing and finishing
 
@@ -113,12 +123,14 @@ each counter's values over those runs are evaluated in both models, which must a
 counter `u` stepping by one with distinct values is the loop's counter; each other one dead
 after the loop whose values are `a + b * u` over the runs (`b` from the first two) is read as
 that, cast to its type unless every value needs no wrapping. The head is `u`'s, chosen as above
-from `u` alone; before extraction, `u` is declared `int` when that alone keeps the head from
-wrapping and the widening rule above holds of it (no parameter). Of the choices of `u`, the
-one folding the most counters wins, then an ordered
-head over `!=`, then the loop's own counter. So
-`v2 = 2; for (v1 = 0x62; v1 != 0xCF; v1 = v1 - 0x31, v2 = v2 - 1)` gives
-`for (int v2 = 2; v2 >= 0; v2 = v2 - 1)`, reading `0x31 * v2` for `v1`.
+from `u` alone; before extraction, when its head would wrap and the rule above holds of it
+(no parameter), `u` is retyped by the same three cases, exposed when it or a counter folded
+into it is. Of the choices of `u`, the one folding the most counters wins, then an ordered
+head over `!=` (a byte rising or falling to the value past its last, retyped, counting as
+ordered), then the loop's own counter. So
+`v2 = 2; for (v1 = 0x62; v1 != 0xCF; v1 = v1 - 0x31, v2 = v2 - 1) { w(v1); w(v2); }` gives
+`for (uint8_t v2 = 2; v2 != 0xFF; v2 = v2 - 1)`, reading `0x31 * v2` for `v1`, and
+`for (int8_t v2 = 2; v2 >= 0; v2 = v2 - 1)` when neither is passed out.
 
 ### Finishing
 
