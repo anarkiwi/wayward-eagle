@@ -229,6 +229,12 @@ reachability):
 - *labelled pieces cut again* (`wayward_eagle.c.recut`, unless `recut=False`): a piece
   returning nothing left with a top-level label is reduced again, kept where that lowers
   both its gotos and its total cognitive complexity and adds no piece returning exit codes;
+- *derived parameters* (`wayward_eagle.c.derive`): a local the function stores once, by a
+  top-level `v = e;` before any statement holding a `goto` or a label, `e` arithmetic
+  (`stmt.pure`: no call, no memory access) of parameters it never stores, is set at the start
+  of each `static` piece taking it beside every parameter `e` reads, and no longer passed;
+  the caller drops its own `v = e;` once nothing in it reads `v`. So `v2 = 7 * a;` beside `a`
+  makes `f_x1(a, v2)` `f_x1(a)` starting `uint8_t v2 = 7 * a;`;
 - a parameter of a `static` piece it never mentions goes, with its argument in each call of
   the piece, until none is left; a parameter of the original function it never reads is
   `(void)p;`.

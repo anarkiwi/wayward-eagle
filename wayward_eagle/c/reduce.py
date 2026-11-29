@@ -15,6 +15,8 @@ from pycparser import c_ast
 from . import query as q
 from .carry import carried
 from .consts import specialised
+from .derive import derivable, derived
+from .naming import named
 from .recut import recut as cut_again
 from .lockstep import lockstepped
 from .finish import finished
@@ -23,6 +25,7 @@ from .listflow import Graph
 from .refine import INT8, Rotation, refined
 from .shifts import definition, helpers, is_helper
 from .stmt import (
+    args_dropped,
     LABELS,
     arms,
     assigned,
@@ -33,7 +36,6 @@ from .stmt import (
     children,
     cost,
     ends_in_jump,
-    exprs_replaced,
     fresh,
     iff,
     is_fallthrough,
@@ -681,6 +683,7 @@ def reduce_function(
     *,
     carries=True,
     recut=True,
+    name=None,
 ):
     """``[FuncDef]`` of C function ``fd`` rewritten (:func:`reduced`): the definitions of the
     :data:`~.shifts.HELPERS` they call first, then the functions it is cut into (each
@@ -689,12 +692,15 @@ def reduce_function(
     ``outer``: ``{name: declarator}`` of the file-scope objects and functions it may mention
     (:func:`declarators`), which single-use temporaries are folded by; ``carries``: whether
     add-with-carry chains become sums (:mod:`~wayward_eagle.c.carry`); ``recut``: whether
-    labelled pieces are cut again (:mod:`~wayward_eagle.c.recut`)."""
+    labelled pieces are cut again (:mod:`~wayward_eagle.c.recut`); ``name``: None, or a
+    callable giving a piece (``FuncDef``) of the function a name (:func:`~.naming.named`)."""
     context = (frozenset(noreturn), status, outer, carries)
     got = _reduce(fd, taken, context)
     if recut:
         got = cut_again(got, partial(_reduce, context=context), status, taken)
     got = specialised(got, taken)
+    if name is not None:
+        got = named(got, fd.decl.name, name, taken)
     return [definition(h) for h in helpers(got)] + got
 
 
@@ -728,6 +734,7 @@ def _reduce(fd, taken, context):
         rot = Rotation(types, stops, widen=True, keep=frozenset(names), shown=frozenset(shown))
         body = lockstepped(rot(refined(body, set(types))), types, stops, set(names), shown)
         fn = Function(names, set(types) - set(names), _returns_void(fd), stops, taken)
+        defs = derivable(body, names)
         pieces, secs, temps = reduced(body, name, fn)
         passed = {a for p in pieces if p.name != name for a in p.args if types[a] is INT8}
         if not passed:
@@ -752,7 +759,7 @@ def _reduce(fd, taken, context):
     if len(secs) > 1:
         pieces.append(Piece(name, names, [call(sec, names) for sec in secs]))
     out = []
-    for p in pruned(pieces, name):
+    for p in pruned(derived(pieces, name, defs), name):
         mine = {v: t for v, t in types.items() if v not in p.args}
         items = _clean(declare(p.items, mine))
         unread = [a for a in p.args if a not in names_in(items)]
@@ -934,14 +941,7 @@ def pruned(pieces, top):
         else:
             return pieces
         pieces[k] = p._replace(args=[a for i, a in enumerate(p.args) if i not in gone])
-
-        def drop(n, p=p, gone=gone):
-            if isinstance(n, c_ast.FuncCall) and q.callee(n) == p.name:
-                args = [a for i, a in enumerate(q.arguments(n)) if i not in gone]
-                return c_ast.FuncCall(n.name, c_ast.ExprList(args) if args else None, n.coord)
-            return None
-
-        pieces = [x._replace(items=exprs_replaced(x.items, drop)) for x in pieces]
+        pieces = [x._replace(items=args_dropped(x.items, p.name, gone)) for x in pieces]
 
 
 def _void():

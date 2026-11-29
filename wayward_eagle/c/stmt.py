@@ -481,6 +481,19 @@ def remap(items, f):
     return out
 
 
+def args_dropped(items, name, gone):
+    """``items`` with the arguments at the positions ``gone`` left out of each call of
+    ``name``."""
+
+    def drop(n):
+        if isinstance(n, c_ast.FuncCall) and q.callee(n) == name:
+            args = [a for i, a in enumerate(q.arguments(n)) if i not in gone]
+            return c_ast.FuncCall(n.name, c_ast.ExprList(args) if args else None, n.coord)
+        return None
+
+    return exprs_replaced(items, drop)
+
+
 def fresh(base, taken):
     """``base``, or ``BASE_K`` for the least ``K`` from 2 when ``base`` is in ``taken``."""
     if base not in taken:
