@@ -723,7 +723,7 @@ def _reduce(fd, taken, context):
     def normal():
         types = dict(params)
         body = _normal(block(copy.copy(fd.body)), types)
-        return types, structured(body, types, status, outer)
+        return types, structured(body, types, status, outer, stops)
 
     def stops(st):
         return isinstance(st, c_ast.FuncCall) and q.callee(st) in noreturn

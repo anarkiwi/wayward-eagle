@@ -13,7 +13,7 @@ from pycparser import c_ast
 from . import query as q
 from .joins import rejoined
 from .sink import sunk
-from .stmt import children, gotos, iff, is_goto, labels, rebuild
+from .stmt import children, gotos, iff, is_goto, is_jump, labels, rebuild
 
 BLOCKS = (c_ast.Switch, *q.LOOPS)
 
@@ -26,42 +26,90 @@ def _set(flag, value):
     return c_ast.Assignment("=", c_ast.ID(flag), c_ast.Constant("int", str(value)))
 
 
-def _lowered(items, label, flag, inner):
-    """``items`` with each ``goto label`` setting ``flag`` and leaving.
+def _falls(items, stops):
+    """Whether a path through ``items`` falls off their end: none ends in a jump or a
+    statement ``stops`` holds."""
+    if not items:
+        return True
+    last = items[-1]
+    if is_jump(last) or stops(last):
+        return False
+    if isinstance(last, c_ast.If):
+        return any(_falls(sub, stops) for sub in children(last))
+    return True
 
-    Inside a loop or ``switch`` (``inner``) it breaks, and a set flag breaks out of each
-    enclosing one; outside, the rest of each list runs only where ``flag`` is clear."""
-    out = []
-    for k, st in enumerate(items):
-        if not gotos([st])[label]:
-            out.append(st)
-            continue
-        rest = items[k + 1 :]
-        if labels(rest):
-            raise _Held(label)
-        if is_goto(st, label):
-            return [*out, _set(flag, 1), *([c_ast.Break()] if inner else [])]
-        nested = inner or isinstance(st, BLOCKS)
-        out.append(rebuild(st, [_lowered(sub, label, flag, nested) for sub in children(st)]))
-        if inner:
+
+class _Lowering:
+    """Each ``goto label`` of a list jumping to its end, by ``flag`` where it must;
+    ``stops`` holds of calls that never return."""
+
+    def __init__(self, label, flag, stops):
+        self.label, self.flag, self.stops, self.used = label, flag, stops, False
+
+    def _leave(self, need, inner):
+        if need or inner:
+            self.used = True
+        return [
+            *([_set(self.flag, 1)] if need or inner else []),
+            *([c_ast.Break()] if inner else []),
+        ]
+
+    def inner(self, items):
+        """``items`` inside a loop or ``switch``: each goto sets the flag and breaks, and
+        a set flag breaks out of each loop or ``switch`` holding one."""
+        out = []
+        for k, st in enumerate(items):
+            if not gotos([st])[self.label]:
+                out.append(st)
+                continue
+            if is_goto(st, self.label):
+                if labels(items[k + 1 :]):
+                    raise _Held(self.label)
+                return [*out, *self._leave(True, True)]
+            out.append(rebuild(st, [self.inner(sub) for sub in children(st)]))
             if isinstance(st, BLOCKS):
-                out.append(iff(c_ast.ID(flag), [c_ast.Break()]))
-            continue
-        if rest:
-            out.append(iff(c_ast.UnaryOp("!", c_ast.ID(flag)), _lowered(rest, label, flag, False)))
+                out.append(iff(c_ast.ID(self.flag), [c_ast.Break()]))
         return out
-    return out
+
+    def to_end(self, items, need=False):
+        """``items`` with each goto going to their end; it sets the flag when ``need``."""
+        for k, st in enumerate(items):
+            if not gotos([st])[self.label]:
+                continue
+            head, rest = items[:k], items[k + 1 :]
+            if is_goto(st, self.label):
+                if labels(rest):
+                    raise _Held(self.label)
+                return [*head, *self._leave(need, False)]
+            if isinstance(st, c_ast.If):
+                arms = children(st)
+                falling = [_falls(a, self.stops) for a in arms]
+                if not rest or sum(falling) <= 1:
+                    if not any(falling) and labels(rest):
+                        raise _Held(self.label)
+                    lists = [self.to_end(a + rest if f else a, need) for a, f in zip(arms, falling)]
+                    return [*head, rebuild(st, lists)]
+                lists = [self.to_end(a, True) for a in arms]
+            else:
+                lists = [self.inner(sub) for sub in children(st)]
+                self.used = True
+            if labels(rest):
+                raise _Held(self.label)
+            more = [iff(c_ast.UnaryOp("!", c_ast.ID(self.flag)), self.to_end(rest, need))]
+            return [*head, rebuild(st, lists), *(more if rest else [])]
+        return items
 
 
 def _gone(new, label):
     return label not in labels(new) and not gotos(new)[label]
 
 
-class _Structurer:
+class _Structurer:  # pylint: disable=too-few-public-methods
     """The labels of one function body structured away, flags recorded in ``types``."""
 
-    def __init__(self, types, flag_type, items, outer):
-        self.types, self.flag_type, self.outer = types, flag_type, outer
+    def __init__(self, types, flag_type, items, context):
+        self.types, self.flag_type = types, flag_type
+        self.outer, self.stops = context
         ids = {n.name for n in q.walk(c_ast.Compound(items)) if isinstance(n, c_ast.ID)}
         self.taken, self.counts = set(types) | ids, gotos(items)
 
@@ -103,19 +151,22 @@ class _Structurer:
             if _gone(new, st.name):
                 self.counts[st.name] = 0
                 return holders[0], new
-        flag = self._fresh(st.name)
+        low = _Lowering(st.name, self._fresh(st.name), self.stops)
         try:
-            new = [_set(flag, 0), *_lowered(region[:-1], st.name, flag, False)]
+            new = low.to_end(region[:-1])
         except _Held:
             return None
-        self.taken.add(flag)
-        self.types[flag] = copy.deepcopy(self.flag_type)
+        if low.used:
+            new = [_set(low.flag, 0), *new]
+            self.taken.add(low.flag)
+            self.types[low.flag] = copy.deepcopy(self.flag_type)
         self.counts[st.name] = 0
         return holders[0], new
 
 
-def structured(items, types, flag_type, outer=None):
+def structured(items, types, flag_type, outer=None, stops=None):
     """``items`` with each forward goto structured away; each flag a new local
     ``skip_LABEL`` of type tree ``flag_type`` recorded in ``types``; ``outer`` the
-    function's file-scope declarators."""
-    return _Structurer(types, flag_type, items, outer or {}).list(items)
+    function's file-scope declarators, ``stops`` holding of calls that never return."""
+    context = (outer or {}, stops or (lambda _st: False))
+    return _Structurer(types, flag_type, items, context).list(items)
