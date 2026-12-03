@@ -437,3 +437,26 @@ def test_an_else_after_a_call_that_never_returns_follows_its_if(cc, tmp_path):
     assert cc.same(stmt.unelsed(items), "if (p) { x(); trap(1); } else { y(); } z();")
     got = own(behaves(tmp_path, "void f(void) { if (p) { x(); trap(1); } else { y(); } w(q); }"))
     assert "else" not in got and "trap(1); } y(); w(q);" in got
+
+
+def test_a_tail_a_goto_skips_on_two_paths_is_called_and_the_label_goes(cc, tmp_path):
+    """Code between a statement holding every goto to a label and the label, which would go
+    on two paths, becomes a function returning nothing called on each path falling to the
+    label; the label goes and what follows it stays in the function. A tail with a label,
+    or one goto outside the statement, keeps the label."""
+    src = (
+        "if (p) { w(1); } else { if (q) goto L1; w(2); }"
+        " for (v1 = 0; v1 < 2; v1++) { w(k + v1); } L1:; w(4);"
+    )
+    fn = r.Function([], set(LOCAL), True)
+    got, pieces = r.outlined(cc.items(src), "f", fn)
+    assert [p.name for p in pieces] == ["f_x1"] and not stmt.labels(got)
+    assert cc.same(pieces[0].items, "for (v1 = 0; v1 < 2; v1++) { w(k + v1); }")
+    for kept in (
+        "if (q) goto L1; w(2); L2:; x(); L1:; w(4);",
+        "if (q) goto L1; w(2); if (p) goto L1; x(); L1:; w(4);",
+    ):
+        items = cc.items(kept)
+        assert r.outlined(items, "f", fn) == (items, []), kept
+    text = behaves(tmp_path, "void f(void) { int v1; " + src + " }")
+    assert "goto" not in text and "f_x1(" in text
