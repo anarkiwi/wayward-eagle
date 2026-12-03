@@ -300,11 +300,7 @@ def ends_in_jump(items, stops=_never):
         return True
     if isinstance(last, c_ast.If):
         els = block(last.iffalse)
-        return (
-            bool(els)
-            and ends_in_jump(block(last.iftrue), stops)
-            and ends_in_jump(els, stops)
-        )
+        return bool(els) and ends_in_jump(block(last.iftrue), stops) and ends_in_jump(els, stops)
     return isinstance(last, c_ast.For) and last.cond is None and not _breaks(block(last.stmt))
 
 
@@ -395,11 +391,7 @@ def unelsed(items, stops=_never):
     depth."""
     out = []
     for st in mapped(items, lambda sub: unelsed(sub, stops)):
-        if (
-            isinstance(st, c_ast.If)
-            and block(st.iffalse)
-            and ends_in_jump(block(st.iftrue), stops)
-        ):
+        if isinstance(st, c_ast.If) and block(st.iffalse) and ends_in_jump(block(st.iftrue), stops):
             out += [c_ast.If(st.cond, st.iftrue, braced([])), *block(st.iffalse)]
         else:
             out.append(st)
