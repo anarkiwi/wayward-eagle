@@ -555,3 +555,30 @@ def guarded(items, f):
         return rebuild(st, [go(sub) for sub in children(st)]) if children(st) else st
 
     return go(items)
+
+
+def _reached_returns(items, stops):
+    """The ``return`` statements of ``items`` at every depth but those right after a
+    statement ``stops`` holds (a call that never returns)."""
+    for i, st in enumerate(items):
+        if isinstance(st, c_ast.Return) and not (i and stops(items[i - 1])):
+            yield st
+        for sub in children(st):
+            yield from _reached_returns(sub, stops)
+
+
+def always(body, codes, stops=_never):
+    """The kind of exit of ``codes`` (``{kind: code}``) that every path through the recoded
+    function ``body`` leaves by, each reached ``return`` of it (not one after a statement
+    ``stops`` holds) giving that one code; else None."""
+    if len(codes) != 1:
+        return None
+    ((kind, code),) = codes.items()
+    rets = list(_reached_returns(body, stops))
+    every = all(isinstance(n.expr, c_ast.Constant) and n.expr.value == str(code) for n in rets)
+    return kind if rets and every and ends_in_jump(body, stops) else None
+
+
+def voided(body):
+    """``body`` with each ``return`` of a value a ``return;``."""
+    return spliced(body, lambda _l, _i, st: [returning()] if isinstance(st, c_ast.Return) else [st])

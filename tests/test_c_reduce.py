@@ -4,6 +4,7 @@ from pycparser import c_ast
 
 from conftest import LOCAL, behaves, deep, own
 from wayward_eagle.c import listflow as flow, front, printer as render, stmt
+from wayward_eagle.c import query as q
 from wayward_eagle.c import reduce as r
 
 
@@ -437,3 +438,34 @@ def test_an_else_after_a_call_that_never_returns_follows_its_if(cc, tmp_path):
     assert cc.same(stmt.unelsed(items), "if (p) { x(); trap(1); } else { y(); } z();")
     got = own(behaves(tmp_path, "void f(void) { if (p) { x(); trap(1); } else { y(); } w(q); }"))
     assert "else" not in got and "trap(1); } y(); w(q);" in got
+
+
+def extract(*args):
+    """The reducer's extraction of a block (``reduce._extraction``)."""
+    return r._extraction(*args)  # pylint: disable=protected-access
+
+
+def test_a_block_every_path_of_which_leaves_one_way_is_called_then_left(cc):
+    """A block every path through which leaves by one kind of exit (or ends in a call that
+    never returns) becomes a function returning nothing, its call followed by that exit,
+    so no path the compiler cannot see is dead follows the call; a block that may fall
+    off its end keeps its tested call."""
+
+    def traps(st):
+        return isinstance(st, c_ast.FuncCall) and st.name.name == "trap"
+
+    fn = r.Function([], set(LOCAL), True, traps)
+    for body, want in (
+        ("if (c0) { trap(1); } w(2); return;", "f_x1(); return;"),
+        ("if (c0) { trap(1); return; } w(2); return;", "f_x1(); return;"),
+        ("if (c0) { w(2); return; } w(3); break;", "if (f_x1()) { return; }"),
+    ):
+        items = cc.items(f"switch (p) {{ case 1: {body} default: w(4); break; }} w(5);")
+        arm = stmt.arms(items[0])[0][1]
+        rest = stmt.apart(items, arm, [])
+        site, piece, _ = extract("f_x1", arm, rest, fn, frozenset({"break"}))
+        assert cc.text(site) == cc.text(cc.items(want, "int f_x1(void); void f(void)")), body
+        always = want.startswith("f_x1")
+        assert (piece.ret is None) == always, body
+        values = [n.expr for n in q.walk(stmt.braced(piece.items)) if isinstance(n, c_ast.Return)]
+        assert all(v is None for v in values) == always, body
