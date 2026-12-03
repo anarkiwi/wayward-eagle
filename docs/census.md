@@ -230,7 +230,10 @@ function converts it to a pointer, or passes it to an address parameter, whole (
 to integer types): a least fixed point over the file's functions, so wrappers of an accessor
 defined in the file are found. A parameter added to a constant is an index, not an address,
 so a call passing a register's offset (`voice(7)` where `voice` writes `0xD404 + o`) is no
-site; the address inside is. A constant a macro names (`out(SID, 0)`) is named, not raw.
+site; the address inside is. A constant a macro names (`out(SID, 0)`) is named, not raw, and
+so is one a function-like macro makes of literal arguments (`out(SID_V_AD(1), 0)`), unless
+an index is added to it (`out(SID_V_AD(0) + v, 0)` is raw: the offset bypasses the macro's
+argument).
 
 ### Size
 
