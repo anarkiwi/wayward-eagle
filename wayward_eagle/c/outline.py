@@ -13,13 +13,11 @@ from .sink import sunk
 from .stmt import cost, gotos, is_site, labels
 
 
-def _tail(items, at, keep):
-    """``(index, tail)`` of the one statement of ``items`` before the label at ``at`` (not
-    of ``keep``) that holds every goto to it and the statements between, when they are
-    code holding no label that a goto cannot sink past; else None."""
+def _tail(items, at):
+    """``(index, tail)`` of the one statement of ``items`` before the label at ``at`` that
+    holds every goto to it and the statements between, when they are code holding no label
+    that a goto cannot sink past; else None."""
     lab = items[at].name
-    if lab in keep:
-        return None
     holders = [i for i in range(at) if gotos([items[i]])[lab]]
     if len(holders) != 1 or gotos([items[holders[0]]])[lab] != gotos(items)[lab]:
         return None
@@ -36,40 +34,31 @@ def _named(name, taken, k):
     return f"{name}_x{k}", k
 
 
-def _joined(items, i, at, made):
-    """The statements from ``items[i]`` through the label at ``at`` with the extraction
-    ``made`` (a call returning nothing, or None) sunk in the tail's place, when the label
-    goes and the cognitive complexity does not rise; else None."""
-    if made is None or made[1].ret is not None or made[2] is not None or len(made[0]) != 1:
-        return None
-    new = sunk([items[i], *made[0], items[at]])
-    if items[at].name in labels(new) or cost(new) > cost(items[i : at + 1]):
-        return None
-    return new
-
-
-def outlined(items, name, fn, extract, keep=frozenset()):
+def outlined(items, name, fn, extract):
     """``(items, [Piece])``: each top-level label of ``items`` with a tail (:func:`_tail`)
     has the tail made a function returning nothing (``NAME_xK``, by ``extract``, as
     :func:`~.reduce._extraction` makes one, over ``fn`` with its parameters as locals) and
     its call sunk in the tail's place, the label gone, where that keeps the cognitive
-    complexity or lowers it; no code is copied. A label of ``keep`` (one the function is
-    cut into sections at) stays."""
+    complexity or lowers it; no code is copied."""
     out, k, at = [], 0, 0
     taken, whole = set(fn.taken), fn._replace(local=fn.local | set(fn.params))
     while at < len(items):
-        got = _tail(items, at, keep) if isinstance(items[at], c_ast.Label) else None
+        got = _tail(items, at) if isinstance(items[at], c_ast.Label) else None
         if got is None:
             at += 1
             continue
+        i, tail = got
         xname, k = _named(name, taken, k)
-        made = extract(xname, got[1], items[: got[0] + 1] + items[at:], whole)
-        new = _joined(items, got[0], at, made)
-        if new is None:
+        made = extract(xname, tail, items[: i + 1] + items[at:], whole)
+        if made is None or made[1].ret is not None or made[2] is not None or len(made[0]) != 1:
+            at += 1
+            continue
+        new = sunk([items[i], *made[0], items[at]])
+        if items[at].name in labels(new) or cost(new) > cost(items[i : at + 1]):
             at += 1
             continue
         taken.add(xname)
         out.append(made[1])
-        items = [*items[: got[0]], *new, *items[at + 1 :]]
-        at = got[0] + len(new)
+        items = [*items[:i], *new, *items[at + 1 :]]
+        at = i + len(new)
     return items, out

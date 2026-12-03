@@ -448,23 +448,20 @@ def test_a_tail_a_goto_skips_on_two_paths_is_called_and_the_label_goes(cc, tmp_p
     """Code between a statement holding every goto to a label and the label, which would go
     on two paths, becomes a function returning nothing called on each path falling to the
     label; the label goes and what follows it stays in the function. A tail with a label,
-    one goto outside the statement, or a label the function is cut into sections at keeps
-    the label."""
+    or one goto outside the statement, keeps the label."""
     src = (
-        "v2 = k; if (p) { w(1); } else { if (q) goto L1; w(2); }"
-        " for (v1 = 0; v1 < 2; v1++) { w(k + v1); } L1:; w(v2);"
+        "if (p) { w(1); } else { if (q) goto L1; w(2); }"
+        " for (v1 = 0; v1 < 2; v1++) { w(k + v1); } L1:; w(4);"
     )
     fn = r.Function([], set(LOCAL), True)
     got, pieces = outline.outlined(cc.items(src), "f", fn, extract)
     assert [p.name for p in pieces] == ["f_x1"] and not stmt.labels(got)
     assert cc.same(pieces[0].items, "for (v1 = 0; v1 < 2; v1++) { w(k + v1); }")
-    cut = cc.items(src)
-    assert outline.outlined(cut, "f", fn, extract, frozenset({"L1"})) == (cut, [])
     for kept in (
         "if (q) goto L1; w(2); L2:; x(); L1:; w(4);",
         "if (q) goto L1; w(2); if (p) goto L1; x(); L1:; w(4);",
     ):
         items = cc.items(kept)
         assert outline.outlined(items, "f", fn, extract) == (items, []), kept
-    text = behaves(tmp_path, "void f(void) { int v1, v2; " + src + " }")
+    text = behaves(tmp_path, "void f(void) { int v1; " + src + " }")
     assert "goto" not in text and "f_x1(" in text
