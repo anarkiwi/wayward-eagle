@@ -34,7 +34,7 @@ def _missing(items):
     """The labels ``items``' gotos name that they do not hold."""
     if not isinstance(items, list) or not all(hasattr(x, "coord") for x in items):
         return set()
-    return {g for g in stmt.gotos(items)} - set(stmt.labels(items))
+    return set(stmt.gotos(items)) - set(stmt.labels(items))
 
 
 def _wrapped(name, f):
@@ -68,7 +68,8 @@ def main(argv=None):
     """Replay each call with the checks installed."""
     _install()
     for path in tqdm(argv or sys.argv[1:], desc="calls", unit="call"):
-        _, args, kwargs = pickle.loads(open(path, "rb").read())
+        with open(path, "rb") as f:
+            _, args, kwargs = pickle.load(f)
         print(path, args[0].decl.name)
         r.reduce_function(*args, **kwargs)
     return 0

@@ -11,12 +11,12 @@ from pycparser import c_ast
 
 from . import query as q
 from .stmt import arms, block, braced, cost, ends_in_jump, is_goto, is_site, mapped, negate
-from .stmt import children, labels, rebuild, walk
+from .stmt import labels, rebuild
 
 
 class _Held(ValueError):
-    """A ``goto`` inside a loop or a nested ``switch``, or a tail of code for a second path:
-    no tail is put after it."""
+    """A ``goto`` inside a loop or a nested ``switch``, one before statements holding a
+    label, or a tail of code for a second path: no tail is put after it."""
 
 
 def _gotos(items, label=None):
@@ -26,21 +26,13 @@ def _gotos(items, label=None):
 
 def _placed(tail, placed):
     """A copy of ``tail`` for one more path, ``placed`` (``{id: tail}``) the tails of code
-    (not :func:`~wayward_eagle.c.stmt.is_site` alone, nor one statement holding no other) put
-    on one already: such a tail put on a second holds (:class:`_Held`), each sequence of
-    code staying in one place."""
-    code = [st for st in tail if not is_site(st)]
-    if code and not (len(code) == 1 and not children(code[0])):
+    (not :func:`~wayward_eagle.c.stmt.is_site` alone) put on one already: such a tail put on
+    a second holds (:class:`_Held`), each statement of code staying in one place."""
+    if not all(map(is_site, tail)):
         if id(tail) in placed:
             raise _Held(tail)
         placed[id(tail)] = tail
     return copy.deepcopy(tail)
-
-
-def _copies(items):
-    """``Counter`` of the statements of code (not :func:`~wayward_eagle.c.stmt.is_site`)
-    at every depth of ``items``, by structure."""
-    return Counter(q.key(st) for st in walk(items) if not children(st) and not is_site(st))
 
 
 def _sunk(
@@ -114,10 +106,7 @@ def sunk(items, depth=0, gotos=None):
         except _Held:
             k += 1
             continue
-        was = _copies(items[i:k])
-        if cost(new, depth) > cost(items[i:k], depth) or any(
-            n > was[key] + 1 for key, n in _copies(new).items()
-        ):
+        if cost(new, depth) > cost(items[i:k], depth):
             k += 1
             continue
         gotos[name] = 0
