@@ -11,7 +11,7 @@ from pycparser import c_ast
 
 from . import query as q
 from .stmt import arms, block, braced, cost, ends_in_jump, is_goto, is_site, mapped, negate
-from .stmt import children, rebuild, walk
+from .stmt import children, labels, rebuild, walk
 
 
 class _Held(ValueError):
@@ -53,6 +53,8 @@ def _sunk(
     for j, st in enumerate(items):
         if _gotos([st], label) or after is not None and _breaks(st):
             nested = isinstance(st, (c_ast.If, c_ast.Switch))
+            if not nested and labels(items[j + 1 :]):
+                raise _Held(label)
             rest = (
                 _sunk(items[j + 1 :], tail, label, placed, after=after, end=end) if nested else []
             )
