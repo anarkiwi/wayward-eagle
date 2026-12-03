@@ -13,7 +13,7 @@ from pycparser import c_ast
 from . import query as q
 from .joins import rejoined
 from .sink import sunk
-from .stmt import children, gotos, iff, is_goto, is_jump, labels, rebuild
+from .stmt import children, gotos, iff, is_goto, is_jump, is_site, labels, names_in, rebuild
 
 BLOCKS = (c_ast.Switch, *q.LOOPS)
 
@@ -109,9 +109,9 @@ class _Structurer:  # pylint: disable=too-few-public-methods
 
     def __init__(self, types, flag_type, items, context):
         self.types, self.flag_type = types, flag_type
-        self.outer, self.stops = context
+        self.outer, self.stops, self.extract = context
         ids = {n.name for n in q.walk(c_ast.Compound(items)) if isinstance(n, c_ast.ID)}
-        self.taken, self.counts = set(types) | ids, gotos(items)
+        self.taken, self.counts, self.helpers = set(types) | ids, gotos(items), []
 
     def _fresh(self, label):
         name, k = f"skip_{label}", 2
@@ -119,15 +119,28 @@ class _Structurer:  # pylint: disable=too-few-public-methods
             name, k = f"skip_{label}_{k}", k + 1
         return name
 
-    def list(self, items):
-        """``items``, nested lists first, each label it can take structured away."""
-        items = [
-            rebuild(st, [self.list(sub) for sub in children(st)]) if children(st) else st
-            for st in items
-        ]
-        at = 0
+    def list(self, items, around=frozenset()):
+        """``items``, nested lists first, each label it can take structured away;
+        ``around`` the names the statements outside ``items`` mention."""
+        out = []
+        for j, st in enumerate(items):
+            if children(st):
+                outside = around | names_in(items[:j] + items[j + 1 :])
+                outside |= names_in([rebuild(st, [[] for _ in children(st)])])
+                subs = children(st)
+                st = rebuild(
+                    st,
+                    [
+                        self.list(
+                            sub, outside | names_in([x for o in subs if o is not sub for x in o])
+                        )
+                        for sub in subs
+                    ],
+                )
+            out.append(st)
+        items, at = out, 0
         while at < len(items):
-            new = self._at(items, at)
+            new = self._at(items, at, around)
             if new is None:
                 at += 1
                 continue
@@ -136,7 +149,34 @@ class _Structurer:  # pylint: disable=too-few-public-methods
             at = i + len(got)
         return items
 
-    def _at(self, items, at):
+    def _outlined(self, items, at, around):
+        """The statements from the one holding every goto to the label at ``at`` through
+        the label, the code between made a function whose call is sunk onto each path
+        falling to the label; None where that does not take the label away."""
+        name = items[at].name
+        holders = [i for i in range(at) if gotos([items[i]])[name]]
+        tail = items[holders[-1] + 1 : at]
+        if self.extract is None or len(holders) != 1 or not tail or labels(tail):
+            return None
+        if all(map(is_site, tail)):
+            return None
+        rest = [
+            *items[: holders[0] + 1],
+            *items[at:],
+            c_ast.Compound([c_ast.ID(n) for n in around]),
+        ]
+        made = self.extract(tail, rest, self.taken)
+        if made is None:
+            return None
+        site, piece = made
+        new = sunk([items[holders[0]], *site, items[at]])
+        if not _gone(new, name):
+            return None
+        self.taken.add(piece.name)
+        self.helpers.append(piece)
+        return new
+
+    def _at(self, items, at, around):
         """``(start, statements)`` replacing ``items[start : at + 1]`` without the label at
         ``at``, or None when it is no label this structures."""
         st = items[at]
@@ -151,6 +191,10 @@ class _Structurer:  # pylint: disable=too-few-public-methods
             if _gone(new, st.name):
                 self.counts[st.name] = 0
                 return holders[0], new
+        new = self._outlined(items, at, around)
+        if new is not None:
+            self.counts[st.name] = 0
+            return holders[0], new
         low = _Lowering(st.name, self._fresh(st.name), self.stops)
         try:
             new = low.to_end(region[:-1])
@@ -164,9 +208,13 @@ class _Structurer:  # pylint: disable=too-few-public-methods
         return holders[0], new
 
 
-def structured(items, types, flag_type, outer=None, stops=None):
-    """``items`` with each forward goto structured away; each flag a new local
-    ``skip_LABEL`` of type tree ``flag_type`` recorded in ``types``; ``outer`` the
-    function's file-scope declarators, ``stops`` holding of calls that never return."""
-    context = (outer or {}, stops or (lambda _st: False))
-    return _Structurer(types, flag_type, items, context).list(items)
+def structured(items, types, flag_type, context=(None, None, None)):
+    """``(items, helpers)``: ``items`` with each forward goto structured away, and the
+    functions made of code that paths share (``Piece``); each flag a new local ``skip_LABEL``
+    of type tree ``flag_type`` recorded in ``types``.
+
+    ``context``: the function's file-scope declarators, a test of calls that never return,
+    and ``extract(chunk, rest, taken)`` giving ``(call site, Piece)`` of a chunk, or None."""
+    outer, stops, extract = context
+    s = _Structurer(types, flag_type, items, (outer or {}, stops or (lambda _st: False), extract))
+    return s.list(items), s.helpers

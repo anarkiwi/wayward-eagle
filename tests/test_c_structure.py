@@ -11,21 +11,23 @@ FLAG = _named_type(["int"])
 
 def test_rest_two_paths_need_runs_where_a_flag_is_clear(cc, tmp_path):
     """Statements a goto skips that two paths fall to run where a flag the goto sets is
-    clear; no goto or label is left and the function does what it did."""
+    clear; reduced, they are a function called on both paths instead, no flag, no goto or
+    label left, and the function does what it did."""
     src = "if (p) { x(); } else { if (q) goto L1; y(); } z(); k = 1; L1:; w(k);"
     types = {v: FLAG for v in LOCAL}
-    got = structure.structured(cc.items(src), types, FLAG)
+    got, _ = structure.structured(cc.items(src), types, FLAG)
     text = cc.text(got)
     assert "goto" not in text and "L1:" not in text and "skip_L1" in types
     assert "if (!skip_L1)" in text
-    assert "goto" not in own(behaves(tmp_path, "void f(void) { " + src + " }"))
+    reduced = own(behaves(tmp_path, "void f(void) { " + src + " }"))
+    assert "goto" not in reduced and "skip_" not in reduced and "f_x1(" in reduced
 
 
 def test_rest_one_path_needs_moves_into_it_without_a_flag(cc):
     """Statements a goto skips that one path alone falls to move onto it: no flag."""
     src = "if (p) { if (q) goto L1; y(); } else { goto L1; } z(); L1:; w(k);"
     types = {}
-    got = structure.structured(cc.items(src), types, FLAG)
+    got, _ = structure.structured(cc.items(src), types, FLAG)
     assert "goto" not in cc.text(got) and not types
 
 
@@ -53,4 +55,4 @@ def test_a_goto_backward_or_into_a_block_stays(cc):
         "if (p) goto L1; if (q) { x(); L1:; y(); }",
     ):
         items = cc.items(src)
-        assert cc.text(structure.structured(items, {}, FLAG)) == cc.text(items), src
+        assert cc.text(structure.structured(items, {}, FLAG)[0]) == cc.text(items), src

@@ -55,11 +55,14 @@ from .stmt import (
     swap,
     unelsed,
     targets,
+    walk,
     writes,
 )
 
 #: The cognitive complexity above which nested blocks are extracted (SonarQube's default).
 THRESHOLD = 25
+#: The statements above which nested blocks are extracted.
+SIZE = 60
 #: What a function returning an exit code returns (:class:`Piece`).
 STATUS = "status"
 
@@ -338,10 +341,16 @@ def _extraction(  # pylint: disable=too-many-arguments,too-many-positional-argum
     return got, piece, tmp
 
 
-def _best(name, items, fn):
+def statements(items):
+    """How many statements ``items`` hold as clang counts them: blocks, labels and empty
+    statements none."""
+    return sum(1 for st in walk(items) if not isinstance(st, (c_ast.Label, c_ast.EmptyStatement)))
+
+
+def _best(name, items, fn, measure=cost):
     """``(block, extraction)`` of the nested block of ``items`` whose extraction
-    (:func:`_extraction`) saves the most cognitive complexity, its call site counted, or
-    None when none saves any."""
+    (:func:`_extraction`) saves the most of ``measure`` (cognitive complexity, or
+    statements), its call site counted, or None when none saves any."""
     best, gain, graph = None, 0, Graph(items, fn.noreturn)
     blocks = list(_blocks(items, 0, frozenset({"return"} if fn.void else ())))
     seen, jumps = Counter(id(chunk) for chunk, _, _ in blocks), gotos(items)
@@ -349,7 +358,10 @@ def _best(name, items, fn):
         outside = set(jumps - gotos(chunk)) if seen[id(chunk)] == 1 else None
         got = _extraction(name, chunk, apart(items, chunk, []), fn, same, graph, outside)
         if got is not None:
-            g = cost(chunk, depth) - cost(got[1].items) - cost(got[0], depth)
+            if measure is cost:
+                g = cost(chunk, depth) - cost(got[1].items) - cost(got[0], depth)
+            else:
+                g = min(statements(chunk), measure(items) - statements(chunk)) - len(got[0])
             if g > gain:
                 best, gain = (chunk, got), g
     return best
@@ -361,9 +373,9 @@ def extracted(name, args, items, fn, ret=None):  # pylint: disable=too-many-loca
     saving the most (:func:`_best`) becomes ``NAME_xK`` and its call; each in turn."""
     out, temps, k = [], set(), 0
     fn = fn._replace(void=ret is None, params=args)
-    while cost(items) > THRESHOLD:
+    while cost(items) > THRESHOLD or statements(items) > SIZE:
         k = next(j for j in count(k + 1) if f"{name}_x{j}" not in fn.taken)
-        best = _best(f"{name}_x{k}", items, fn)
+        best = _best(f"{name}_x{k}", items, fn, cost if cost(items) > THRESHOLD else statements)
         if best is None:
             break
         chunk, (site, piece, tmp) = best
@@ -374,6 +386,17 @@ def extracted(name, args, items, fn, ret=None):  # pylint: disable=too-many-loca
         out += inner
         temps |= more | ({tmp} - {None})
     return [Piece(name, args, items, ret), *out], temps
+
+
+def _outline(chunk, rest, taken, name, fn):
+    """``(call site, Piece)`` of ``chunk`` made function ``NAME_xK`` (:func:`_extraction`)
+    of function ``name`` (``fn``, its parameters among its locals) whose other statements
+    are ``rest``, when its call is one statement; else None."""
+    k = next(j for j in count(1) if f"{name}_x{j}" not in taken)
+    got = _extraction(f"{name}_x{k}", chunk, rest, fn)
+    if got is None or got[2] is not None or len(got[0]) != 1:
+        return None
+    return got[0], got[1]
 
 
 def _ender(ret):
@@ -722,8 +745,7 @@ def _reduce(fd, taken, context):
 
     def normal():
         types = dict(params)
-        body = _normal(block(copy.copy(fd.body)), types)
-        return types, structured(body, types, status, outer, stops)
+        return types, _normal(block(copy.copy(fd.body)), types)
 
     def stops(st):
         return isinstance(st, c_ast.FuncCall) and q.callee(st) in noreturn
@@ -740,11 +762,19 @@ def _reduce(fd, taken, context):
     taken = frozenset(taken) | {n.name for n in q.walk(fd.body) if isinstance(n, c_ast.ID)}
     while True:
         types, body = (types, body) if not shown else normal()
+        whole = Function(names, set(types), _returns_void(fd), stops, taken)
+        body, joins = structured(
+            body, types, status, (outer, stops, partial(_outline, name=name, fn=whole))
+        )
+        taken |= {p.name for p in joins}
         rot = Rotation(types, stops, widen=True, keep=frozenset(names), shown=frozenset(shown))
         body = lockstepped(rot(refined(body, set(types))), types, stops, set(names), shown)
         fn = Function(names, set(types) - set(names), _returns_void(fd), stops, taken)
         defs = derivable(body, names)
         pieces, secs, temps = reduced(body, name, fn)
+        for p in joins:
+            got, more = extracted(p.name, p.args, p.items, whole._replace(taken=taken), p.ret)
+            pieces, temps = [*pieces, *got], temps | more
         passed = {a for p in pieces if p.name != name for a in p.args if types[a] is INT8}
         if not passed:
             break
