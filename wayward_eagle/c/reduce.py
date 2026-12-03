@@ -24,6 +24,7 @@ from .fold import folded
 from .listflow import Graph
 from .refine import INT8, Rotation, refined
 from .shifts import definition, helpers, is_helper
+from .structure import structured
 from .stmt import (
     args_dropped,
     apart,
@@ -721,7 +722,8 @@ def _reduce(fd, taken, context):
 
     def normal():
         types = dict(params)
-        return types, _normal(block(copy.copy(fd.body)), types)
+        body = _normal(block(copy.copy(fd.body)), types)
+        return types, structured(body, types, status, outer)
 
     def stops(st):
         return isinstance(st, c_ast.FuncCall) and q.callee(st) in noreturn
