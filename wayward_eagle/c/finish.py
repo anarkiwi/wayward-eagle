@@ -12,6 +12,7 @@ from .refine import Rotation, refined, trimmed
 from .shifts import shifted
 from .sink import sunk
 from .split import split
+from .stmt import unelsed
 from .undo import undone
 
 
@@ -25,11 +26,13 @@ def finished(items, void, types, stops=None, typed=(None, None)):
     (:func:`~wayward_eagle.c.ranges.ranged`), undone steps dropped
     (:func:`~wayward_eagle.c.undo.undone`), ``switch`` arms of one body merged
     (:func:`~wayward_eagle.c.cases.cased`), dead stores and unreached statements dropped,
-    trailing jumps trimmed and forward gotos left sunk (:func:`~wayward_eagle.c.sink.sunk`)."""
+    trailing jumps trimmed, forward gotos left sunk (:func:`~wayward_eagle.c.sink.sunk`) and
+    the ``else`` after a then arm that ends in a jump or a ``stops`` call dropped."""
     local = set(types)
     items = reachable(
         lockstepped(Rotation(types, stops)(refined(items, local)), types, stops), stops
     )
     items = shifted(folded(propagated(items, types, stops), types, *typed, stops), types)
     items = cased(undone(ranged(split(items), types), types, typed[1]))
-    return rejoined(sunk(trimmed(unstored(items, local, stops), void)), local, typed[1])
+    items = rejoined(sunk(trimmed(unstored(items, local, stops), void)), local, typed[1])
+    return unelsed(items, stops or (lambda _st: False))
