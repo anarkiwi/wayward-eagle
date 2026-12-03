@@ -24,7 +24,7 @@ from .fold import folded
 from .listflow import Graph
 from .refine import INT8, Rotation, refined
 from .shifts import definition, helpers, is_helper
-from .outline import outlined
+from .sink import sunk
 from .stmt import (
     args_dropped,
     apart,
@@ -374,6 +374,52 @@ def extracted(name, args, items, fn, ret=None):  # pylint: disable=too-many-loca
         out += inner
         temps |= more | ({tmp} - {None})
     return [Piece(name, args, items, ret), *out], temps
+
+
+def outlined(items, name, fn):
+    """``(items, [Piece])``: each top-level label of ``items`` every goto to which lies in
+    one statement before it, the statements between that statement and the label code a
+    goto cannot sink past (they would go on two paths), has those statements made a
+    function returning nothing (``NAME_xK``, :func:`_extraction`) and its call sunk in their
+    place (:func:`~.sink.sunk`), the label gone, where that keeps the cognitive complexity
+    or lowers it: what follows the label runs on in ``items`` and no code is copied."""
+    out, k, at = [], 0, 0
+    taken, whole = set(fn.taken), fn._replace(local=fn.local | set(fn.params))
+    while at < len(items):
+        st = items[at]
+        if not isinstance(st, c_ast.Label):
+            at += 1
+            continue
+        lab, total = st.name, gotos(items)[st.name]
+        holders = [i for i in range(at) if gotos([items[i]])[lab]]
+        tail = items[holders[-1] + 1 : at] if holders else []
+        if (
+            len(holders) != 1
+            or gotos([items[holders[0]]])[lab] != total
+            or not tail
+            or all(map(is_site, tail))
+            or labels(tail)
+            or lab not in labels(sunk(items[holders[0] : at + 1]))
+        ):
+            at += 1
+            continue
+        i = holders[0]
+        k = next(j for j in count(k + 1) if f"{name}_x{j}" not in taken)
+        got = _extraction(f"{name}_x{k}", tail, items[: i + 1] + items[at:], whole)
+        if got is None or got[1].ret is not None or got[2] is not None or len(got[0]) != 1:
+            at += 1
+            continue
+        site, piece, _ = got
+        region = items[i : at + 1]
+        new = sunk([items[i], *site, st])
+        if lab in labels(new) or cost(new) > cost(region):
+            at += 1
+            continue
+        taken.add(piece.name)
+        out.append(piece)
+        items = [*items[:i], *new, *items[at + 1 :]]
+        at = i + len(new)
+    return items, out
 
 
 def _ender(ret):
@@ -742,7 +788,7 @@ def _reduce(fd, taken, context):
         rot = Rotation(types, stops, widen=True, keep=frozenset(names), shown=frozenset(shown))
         body = lockstepped(rot(refined(body, set(types))), types, stops, set(names), shown)
         fn = Function(names, set(types) - set(names), _returns_void(fd), stops, taken)
-        body, joins = outlined(body, name, fn, _extraction)
+        body, joins = outlined(body, name, fn)
         fn = fn._replace(taken=fn.taken | {p.name for p in joins})
         defs = derivable(body, names)
         pieces, secs, temps = reduced(body, name, fn)
