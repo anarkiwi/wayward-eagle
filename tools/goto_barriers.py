@@ -20,12 +20,13 @@ def main(argv=None):
     got = collections.Counter()
     real = r._extraction  # pylint: disable=protected-access
 
-    def counted(xname, chunk, rest, fn, same=frozenset(), graph=None, outside=None):
+    def counted(xname, chunk, rest, *more, **kw):
         got["extraction judged"] += 1
+        outside = kw.get("outside", more[3] if len(more) > 3 else None)
         out = stmt.targets(rest) if outside is None else outside
         if stmt.labels(chunk) & out or stmt.targets(chunk) - stmt.labels(chunk):
             got["extraction refused: a goto crosses the block"] += 1
-        return real(xname, chunk, rest, fn, same, graph, outside)
+        return real(xname, chunk, rest, *more, **kw)
 
     r._extraction = counted  # pylint: disable=protected-access
     gen = c_generator.CGenerator()
