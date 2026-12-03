@@ -11,7 +11,13 @@ an `else if`, an `else` and a `goto` one. A function is
 
 1. prepared ([below](#preparing-and-finishing)) and refined (`refine.refined`, then
    `refine.Rotation` with widening, [below](#refinement));
-2. cut by `reduced` into functions (`Piece`: name, parameters, statements, and what each
+2. with its *outlined joins* (`wayward_eagle.c.outline`): at each top-level label every goto
+   to which lies in one statement before it, the code between that statement and the label
+   (holding no label), which the sunk tails below cannot put on the two paths falling to
+   the label, becomes a function returning nothing (`NAME_xK`, made as an extraction is)
+   whose call is sunk in its place, the label and its gotos gone and what follows the label
+   staying in the function, where that keeps the cognitive complexity or lowers it;
+3. cut by `reduced` into functions (`Piece`: name, parameters, statements, and what each
    returns: nothing, `STATUS` an exit code, or a variable), with the section names and the
    status variables it added, applying in order:
 
@@ -23,7 +29,7 @@ an `else if`, an `else` and a `goto` one. A function is
 | `ending` (`guarded`, loop bodies) | a function's or loop body's last `if`, or one whose arm leaves before the rest | one arm leaves first by `return` or `continue`, the other after it at the outer level, wherever that costs less once the moved statements end the level in turn |
 | `extracted` | a function above `THRESHOLD` (25, SonarQube's default for C) | while above it, the nested block whose extraction saves the most, its call site counted, becomes a function (`PIECE_xK`) taking the variables live into it that the rest of the function mentions: one leaving by one kind of exit (`return`, `break`, `continue`) returns whether it took it and its call is tested (`if (f(..)) return;`), one leaving by several returns a code its call stores in `PIECE_xK_k` and tests per exit, and one setting one variable live wherever control goes on leaving it returns it (`v = f(..);`, taking `v` too when a path through it leaves `v` unset). A block a goto outside enters, that falls into the next case, that returns from a function returning a value, or that both leaves early and sets a variable live after it, stays. |
 
-3. finished: each piece refined again (without widening), then copies propagated,
+4. finished: each piece refined again (without widening), then copies propagated,
    single-use temporaries folded, dead stores and unreached statements dropped, trailing jumps trimmed, and parameters pruned
    ([below](#finishing)).
 

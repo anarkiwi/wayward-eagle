@@ -3,7 +3,7 @@
 from pycparser import c_ast
 
 from conftest import LOCAL, behaves, deep, own
-from wayward_eagle.c import listflow as flow, front, printer as render, stmt
+from wayward_eagle.c import listflow as flow, front, outline, printer as render, stmt
 from wayward_eagle.c import reduce as r
 
 
@@ -153,7 +153,7 @@ def test_a_block_setting_a_variable_used_after_returns_it(cc):
     assert "v1 = f_x1(v1);" in cc.text(got[0].items)
     every = cc.items("if (p) { v1 = q; x(); } w(v1);")
     chunk = stmt.children(every[0])[0]
-    site, piece, _ = r._extraction(  # pylint: disable=protected-access
+    site, piece, _ = extract(
         "f_x1", chunk, stmt.swap(every, chunk, []), fn, frozenset(), flow.Graph(every)
     )
     assert cc.text(site) == "{ v1 = f_x1(); }" and piece.args == []
@@ -439,6 +439,11 @@ def test_an_else_after_a_call_that_never_returns_follows_its_if(cc, tmp_path):
     assert "else" not in got and "trap(1); } y(); w(q);" in got
 
 
+def extract(*args):
+    """The reducer's extraction of a block (``reduce._extraction``)."""
+    return r._extraction(*args)  # pylint: disable=protected-access
+
+
 def test_a_tail_a_goto_skips_on_two_paths_is_called_and_the_label_goes(cc, tmp_path):
     """Code between a statement holding every goto to a label and the label, which would go
     on two paths, becomes a function returning nothing called on each path falling to the
@@ -449,7 +454,7 @@ def test_a_tail_a_goto_skips_on_two_paths_is_called_and_the_label_goes(cc, tmp_p
         " for (v1 = 0; v1 < 2; v1++) { w(k + v1); } L1:; w(4);"
     )
     fn = r.Function([], set(LOCAL), True)
-    got, pieces = r.outlined(cc.items(src), "f", fn)
+    got, pieces = outline.outlined(cc.items(src), "f", fn, extract)
     assert [p.name for p in pieces] == ["f_x1"] and not stmt.labels(got)
     assert cc.same(pieces[0].items, "for (v1 = 0; v1 < 2; v1++) { w(k + v1); }")
     for kept in (
@@ -457,6 +462,6 @@ def test_a_tail_a_goto_skips_on_two_paths_is_called_and_the_label_goes(cc, tmp_p
         "if (q) goto L1; w(2); if (p) goto L1; x(); L1:; w(4);",
     ):
         items = cc.items(kept)
-        assert r.outlined(items, "f", fn) == (items, []), kept
+        assert outline.outlined(items, "f", fn, extract) == (items, []), kept
     text = behaves(tmp_path, "void f(void) { int v1; " + src + " }")
     assert "goto" not in text and "f_x1(" in text
