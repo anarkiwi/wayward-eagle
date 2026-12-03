@@ -290,16 +290,17 @@ def _da(  # pylint: disable=too-many-return-statements,too-many-branches,too-man
     return done, True
 
 
-def ends_in_jump(items):
-    """Whether control never falls off the end of ``items``."""
+def ends_in_jump(items, stops=_never):
+    """Whether control never falls off the end of ``items`` (a statement ``stops`` holds, such
+    as a call that never returns, ends them)."""
     if not items:
         return False
     last = items[-1]
-    if is_jump(last):
+    if is_jump(last) or stops(last):
         return True
     if isinstance(last, c_ast.If):
         els = block(last.iffalse)
-        return bool(els) and ends_in_jump(block(last.iftrue)) and ends_in_jump(els)
+        return bool(els) and ends_in_jump(block(last.iftrue), stops) and ends_in_jump(els, stops)
     return isinstance(last, c_ast.For) and last.cond is None and not _breaks(block(last.stmt))
 
 
@@ -384,12 +385,13 @@ def iff(cond, then, els=()):
     return c_ast.If(cond, braced(list(then)), braced(list(els)))
 
 
-def unelsed(items):
-    """``items`` with the ``else`` of each ``if`` whose then arm ends in a jump dropped, its
-    statements following the ``if`` in the same list, at every depth."""
+def unelsed(items, stops=_never):
+    """``items`` with the ``else`` of each ``if`` whose then arm ends in a jump (or a statement
+    ``stops`` holds) dropped, its statements following the ``if`` in the same list, at every
+    depth."""
     out = []
-    for st in mapped(items, unelsed):
-        if isinstance(st, c_ast.If) and block(st.iffalse) and ends_in_jump(block(st.iftrue)):
+    for st in mapped(items, lambda sub: unelsed(sub, stops)):
+        if isinstance(st, c_ast.If) and block(st.iffalse) and ends_in_jump(block(st.iftrue), stops):
             out += [c_ast.If(st.cond, st.iftrue, braced([])), *block(st.iffalse)]
         else:
             out.append(st)

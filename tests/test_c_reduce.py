@@ -2,7 +2,7 @@
 
 from pycparser import c_ast
 
-from conftest import LOCAL, behaves, deep
+from conftest import LOCAL, behaves, deep, own
 from wayward_eagle.c import listflow as flow, front, printer as render, stmt
 from wayward_eagle.c import reduce as r
 
@@ -422,3 +422,18 @@ def test_an_else_after_a_jump_follows_its_if(cc):
     assert cc.same(nested, "if (q) { if (p) { return; } y(); } w(k);")
     kept = cc.items("if (p) { x(); } else { y(); }")
     assert cc.same(stmt.unelsed(kept), "if (p) { x(); } else { y(); }")
+
+
+def test_an_else_after_a_call_that_never_returns_follows_its_if(cc, tmp_path):
+    """A then arm ending in a call ``stops`` holds ends like a jump: its ``else`` goes, the
+    arm's statements after the ``if``, in :func:`~wayward_eagle.c.stmt.unelsed` and in a
+    reduced function; without ``stops`` the ``else`` stays."""
+
+    def stops(st):
+        return isinstance(st, c_ast.FuncCall) and st.name.name == "trap"
+
+    items = cc.items("if (p) { x(); trap(1); } else { y(); } z();")
+    assert cc.same(stmt.unelsed(items, stops), "if (p) { x(); trap(1); } y(); z();")
+    assert cc.same(stmt.unelsed(items), "if (p) { x(); trap(1); } else { y(); } z();")
+    got = own(behaves(tmp_path, "void f(void) { if (p) { x(); trap(1); } else { y(); } w(q); }"))
+    assert "else" not in got and "trap(1); } y(); w(q);" in got

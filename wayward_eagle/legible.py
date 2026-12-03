@@ -118,28 +118,33 @@ def opaque_names(unit):
 
 class Sum(NamedTuple):
     """An integer or address expression as a sum: its constant, its other terms ``(sign,
-    node)``, and whether a literal spelled in the file outside a macro is in the constant."""
+    node)``, whether a literal spelled in the file outside a macro is in the constant, and
+    whether one spelled as a macro's argument is."""
 
     constant: int
     terms: tuple
     literal: bool
+    argument: bool = False
 
 
 def summed(unit, *exprs):
     """The :class:`Sum` of ``exprs`` added, through ``+``, ``-``, negation and casts to
     integer types; constant subexpressions evaluated."""
-    const, terms, literal = 0, [], False
+    const, terms, literal, argument = 0, [], False, False
     todo = [(e, 1) for e in exprs]
     while todo:
         n, s = todo.pop()
         v = ints.value(n, {}, BITS)
         if v is not None:
             const += s * v[0]
-            literal |= any(
-                isinstance(x, c_ast.Constant) and _here(unit, unit.sema[x].begin)
+            spots = [
+                unit.sema[x].begin
                 for x in q.walk(n)
-                if x in unit.sema
-            )
+                if isinstance(x, c_ast.Constant) and x in unit.sema
+            ]
+            here = [b for b in spots if _here(unit, b)]
+            literal |= any(not b.macro for b in here)
+            argument |= any(b.macro for b in here)
         elif isinstance(n, c_ast.BinaryOp) and n.op in ("+", "-"):
             todo += [(n.left, s), (n.right, -s if n.op == "-" else s)]
         elif isinstance(n, c_ast.UnaryOp) and n.op in ("+", "-"):
@@ -148,7 +153,7 @@ def summed(unit, *exprs):
             todo.append((n.expr, s))
         else:
             terms.append((s, n))
-    return Sum(const, tuple(terms), literal)
+    return Sum(const, tuple(terms), literal, argument)
 
 
 def _array(unit, n):
@@ -255,13 +260,15 @@ def address_parameters(unit):
 def raw_hardware(unit):
     """``raw-hardware`` sites: each integer used as an address (:func:`_pointed`) whose sum
     has a nonzero constant spelled as a literal: ``io_write(0xD401 + v, x)`` when
-    ``io_write``'s first parameter is converted to a pointer."""
+    ``io_write``'s first parameter is converted to a pointer. A function-like macro taking
+    literals names its address (``REG(1)``) unless an index is added to it
+    (``REG(0) + v``)."""
     addressed = address_parameters(unit)
     sites = []
     for f in unit.functions:
         for e, callee in _pointed(unit, f, addressed):
             s = summed(unit, e)
-            if s.literal and s.constant:
+            if s.constant and (s.literal or (s.argument and s.terms)):
                 at = f"{s.constant:#x}" + (" + index" if s.terms else "")
                 sites.append(
                     Site("raw-hardware", f.decl.name, unit.line(e), f"{callee or '*'} {at}")

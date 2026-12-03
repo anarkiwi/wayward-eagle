@@ -36,6 +36,7 @@ Every rewrite of step 2 lowers the cost, so each terminates.
 | Rewrite | Applies to | Result |
 |---|---|---|
 | `common` | the same statement (structurally) leading or ending every arm of an `if`/`else if`/`else` chain ending in `else`, or of a `switch` with a `default` (a `switch` arm's trailing `break` aside), the arms not all alike; never a label, an empty statement or a fall into the next case | leading: moved before it when the conditions store nothing, hold no comma and call nothing, the statement stores no variable they read, and, when they read more than the function's own variables (parameters and locals: a global, an array, a member, a dereference, a call), it stores only those and calls nothing; in a `switch`, not a `break` nor one holding a `break` of it. Ending: moved after it; in a `switch`, only when no arm leaves it by an inner `break` or falls into the next. A lone `if` left with an empty first arm tests the other way. |
+| `_jumped` | an `if` with no `else` whose then arm ends in a jump, the statements after it in its list taken as its other arm | the statements leading both (the jump never) moved before it, under `common`'s conditions for a leading statement |
 | `sequenced` | an infinite loop (`for (;;)`, `while (1)`) whose body is `A; if (c) { S; continue; } T`, with `T` always leaving the loop by `break` or `return`, no `continue` of it in `T`, no `break` of it in `A` or `S`, and no label or goto in the loop, where that costs less | `for (;;) { A; if (!c) break; S }` then `T`, each `break` of the loop ending `T` (or an arm of an `if` ending it) dropped; an `if` before `T`'s end with one arm ending in `break` and the other going on to statements that leave by `return`, tested for that other arm first, holding the rest |
 | `shaped` | a loop whose condition stores or holds a comma | `for (;;)` evaluating it in statements: a comma's operands in turn, `a && b` as `if (!a) break;` then `b`; for a `do` loop, at the end and only with no `continue` |
 | | an infinite loop whose body starts with `if (c) break;` | `while (!c)` (a `for` with an init or step keeps them and tests `!c`) |
@@ -232,6 +233,14 @@ reachability):
   variable or constant, or a call of variables and constants) that would then be in two
   places (two `return 0`, or code after the site's own list its caller keeps for other
   paths) leaves the piece a status;
+- *retargeted gotos* (`wayward_eagle.c.retarget`): a label right after a copy `x = y` of one
+  variable to another of the same integer type in both data models (each a local, or a
+  file-scope scalar spelling no `volatile` among the declarators the caller passes as
+  `outer`) is moved before it, again while that applies, where `x == y` holds at every goto
+  to it: on every path from the entry a copy `x = y` or `y = x` is the last store to
+  either, and, when either is file-scope or a local whose address the piece takes, no call
+  and no store through a subscript,
+  dereference or member lies between; the copy then changes nothing on the gotos' paths;
 - *sunk tails* (`wayward_eagle.c.sink`): a label every `goto` to which lies in the statements
   before it in its own list goes, the statements between the first of them and the label
   put on each path falling to it (an `if` not taken, an arm's end, before a `break` of a
@@ -252,6 +261,8 @@ reachability):
     nothing the `if` changes after it;
 
   each where the cognitive complexity, counted as printed (`else if`), does not rise;
+- *no else after a jump*: an `if` whose then arm ends in a jump or a call to a `noreturn`
+  function loses its `else`, the arm's statements following the `if`, at every depth;
 - *labelled pieces cut again* (`wayward_eagle.c.recut`, unless `recut=False`): a piece
   returning nothing left with a top-level label is reduced again, kept where that lowers
   both its gotos and its total cognitive complexity and adds no piece returning exit codes;

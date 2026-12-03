@@ -118,14 +118,20 @@ OUT = "void out(uint16_t a, uint8_t v) { *(volatile uint8_t *)a = v; }\n"
             ["out 0xd404 + index"],
         ),
         ("void f(uint16_t a) { out(a, 1); out(BASE, 2); out(0, 3); }", []),
+        ("void f(void) { out(REG(1), 1); out(REG(0), 2); }", []),
+        (
+            "void f(uint8_t i) { out(REG(0) + i, 1); out(REG(1) + 2, 2); out(BASE + i, 3); }",
+            ["out 0xd405 + index", "out 0xd40e"],
+        ),
         ("void f(void) { tick(); trap(0xD020); }", []),
     ],
 )
 def test_raw_hardware(tmp_path, body, details):
     """An integer converted to a pointer, or passed whole to a parameter that is (through
     wrappers), with a nonzero literal in its constant; a parameter added to a constant is an
-    index; a constant a macro names, zero, and a call taking no address are no sites."""
-    u = unit(tmp_path, OUT + body, "#define BASE 0xD000\n")
+    index; a constant a macro names (a function-like one taking literals, unless indexed),
+    zero, and a call taking no address are no sites."""
+    u = unit(tmp_path, OUT + body, "#define BASE 0xD000\n#define REG(k) (0xD405 + 7 * (k))\n")
     assert [s.detail for s in legible.raw_hardware(u)] == details
 
 

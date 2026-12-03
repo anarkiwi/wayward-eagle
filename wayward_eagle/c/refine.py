@@ -362,10 +362,36 @@ def common(st, own):
     return lead, _unchain(st, ifs, lists), tail
 
 
+def _jumped(items, own):
+    """``items`` with the statements leading both the then arm of each ``if`` without
+    ``else`` whose then arm ends in a jump and the statements following it, that may run
+    before its condition (:func:`_hoistable`), moved before it."""
+    out, rest = [], list(items)
+    while rest:
+        st = rest.pop(0)
+        if isinstance(st, c_ast.If) and not block(st.iffalse) and ends_in_jump(block(st.iftrue)):
+            then, lead = list(block(st.iftrue)), []
+            while (
+                len(then) > 1
+                and rest
+                and q.key(then[0]) == q.key(rest[0])
+                and _hoistable(then[0], [st.cond], own, False)
+            ):
+                lead.append(then.pop(0))
+                rest.pop(0)
+            if lead:
+                out += lead
+                st = c_ast.If(st.cond, braced(then), st.iffalse, st.coord)
+        out.append(st)
+    return out
+
+
 def refined(items, own):
     """``items`` with each nested list refined, statements common to every arm moved out
-    (:func:`common`), each loop sequenced where that costs less (:func:`sequenced`), shaped
-    (:func:`shaped`) and counted (:func:`counted`); ``own`` the function's variables."""
+    (:func:`common`; the statements following an ``if`` whose then arm ends in a jump taken
+    as its other arm, :func:`_jumped`), each loop sequenced where that costs less
+    (:func:`sequenced`), shaped (:func:`shaped`) and counted (:func:`counted`); ``own`` the
+    function's variables."""
     out = []
     for st in items:
         if children(st):
@@ -385,7 +411,7 @@ def refined(items, own):
                 del out[j]
         out.append(st)
         out += tail
-    return out
+    return _jumped(out, own)
 
 
 def _loops(items):

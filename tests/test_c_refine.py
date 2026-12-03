@@ -207,6 +207,30 @@ def test_common_statements_stay_where_moving_them_may_change_what_runs(cc):
     assert refine.common(same, LOCAL)[1] is same
 
 
+def test_a_head_shared_by_a_jumping_arm_and_what_follows_moves_before_the_if(cc, tmp_path):
+    """The statements leading both the then arm of an ``if`` without ``else`` that ends in a
+    jump and the statements after it run once, before the ``if``, where they may run before
+    its condition; the jump itself, and a store the condition reads, stay."""
+    head = "v1 = q; "
+    got = refine.refined(
+        cc.items(head + "if (p) { v1 = v1 + 1; w(v1); return; } v1 = v1 + 1; w(0);"), LOCAL
+    )
+    assert cc.same(got, head + "v1 = v1 + 1; if (p) { w(v1); return; } w(0);")
+    for src in (
+        "if (p) { return; } return;",
+        "if (v1) { v1 = 0; return; } v1 = 0; w(1);",
+        "if (p) { v1 = 1; } v1 = 1; w(v1);",
+        "if (p) { k = 1; return; } k = 1; w(2);",
+    ):
+        items = cc.items(head + src)
+        assert cc.same(refine.refined(items, LOCAL), head + src), src
+    behaves(
+        tmp_path,
+        "void f(void) { int v1 = q; if (p) { v1 = v1 + 1; w(v1); return; }"
+        " v1 = v1 + 1; w(k + v1); }",
+    )
+
+
 def test_extracted_names_avoid_names_taken(cc):
     """A piece is named past the names given as taken."""
     fn = r.Function([], LOCAL, True, taken=frozenset({"f_x1"}))

@@ -1,5 +1,6 @@
 """Forward gotos sunk into the paths falling to their label (:mod:`wayward_eagle.c.sink`)."""
 
+from conftest import behaves
 from wayward_eagle.c import sink, stmt
 
 
@@ -56,3 +57,16 @@ def test_sites_hold_no_code(cc):
     assert all(map(stmt.is_site, [sites[0].stmt.block_items[0], *sites[1:]]))
     code = cc.items("v1 = p + 1; w(v1 + 1); L1:; goto L1;")
     assert not any(map(stmt.is_site, code))
+
+
+def test_a_label_after_a_goto_keeps_what_follows_it(cc, tmp_path):
+    """Statements after an unconditional ``goto`` that hold a label another ``goto`` takes
+    are reached: the ``goto`` before them is not sunk past them, every label a ``goto``
+    names stays, and the function does what it did."""
+    src = (
+        "if (p) { for (;;) { if (q) goto L3; w(4); if (g()) break; } } w(1); goto L5;"
+        " L3:; x(); if (q == 2) goto L5; w(3); L5:; y();"
+    )
+    got = sink.sunk(cc.items(src))
+    assert set(stmt.gotos(got)) <= stmt.labels(got)
+    behaves(tmp_path, "void f(void) { " + src + " }")

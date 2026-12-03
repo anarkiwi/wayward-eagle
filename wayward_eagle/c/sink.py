@@ -11,12 +11,12 @@ from pycparser import c_ast
 
 from . import query as q
 from .stmt import arms, block, braced, cost, ends_in_jump, is_goto, is_site, mapped, negate
-from .stmt import rebuild
+from .stmt import labels, rebuild
 
 
 class _Held(ValueError):
-    """A ``goto`` inside a loop or a nested ``switch``, or a tail of code for a second path:
-    no tail is put after it."""
+    """A ``goto`` inside a loop or a nested ``switch``, one before statements holding a
+    label, or a tail of code for a second path: no tail is put after it."""
 
 
 def _gotos(items, label=None):
@@ -45,6 +45,8 @@ def _sunk(
     for j, st in enumerate(items):
         if _gotos([st], label) or after is not None and _breaks(st):
             nested = isinstance(st, (c_ast.If, c_ast.Switch))
+            if not nested and labels(items[j + 1 :]):
+                raise _Held(label)
             rest = (
                 _sunk(items[j + 1 :], tail, label, placed, after=after, end=end) if nested else []
             )
