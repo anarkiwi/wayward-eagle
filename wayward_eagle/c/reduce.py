@@ -699,6 +699,7 @@ def reduce_function(
     carries=True,
     recut=True,
     name=None,
+    readers=frozenset(),
 ):
     """``[FuncDef]`` of C function ``fd`` rewritten (:func:`reduced`): the definitions of the
     :data:`~.shifts.HELPERS` they call first, then the functions it is cut into (each
@@ -708,8 +709,9 @@ def reduce_function(
     (:func:`declarators`), which single-use temporaries are folded by; ``carries``: whether
     add-with-carry chains become sums (:mod:`~wayward_eagle.c.carry`); ``recut``: whether
     labelled pieces are cut again (:mod:`~wayward_eagle.c.recut`); ``name``: None, or a
-    callable giving a piece (``FuncDef``) of the function a name (:func:`~.naming.named`)."""
-    context = (frozenset(noreturn), status, outer, carries)
+    callable giving a piece (``FuncDef``) of the function a name (:func:`~.naming.named`);
+    ``readers``: the callees that store nothing (function-like macros reading memory)."""
+    context = (frozenset(noreturn), status, outer, carries, frozenset(readers))
     got = _reduce(fd, taken, context)
     if recut:
         got = cut_again(got, partial(_reduce, context=context), status, taken)
@@ -721,9 +723,11 @@ def reduce_function(
 
 # pylint: disable-next=too-many-locals
 def _reduce(fd, taken, context):
-    """:func:`reduce_function`'s first cut (``context``: noreturn, status, outer, carries), with
-    each ``int8_t`` counter (:func:`~.refine.narrowed`) a piece takes kept a byte."""
-    noreturn, status, outer, carries = context
+    """:func:`reduce_function`'s first cut (``context``: noreturn, status, outer, carries and
+    optionally readers), with each ``int8_t`` counter (:func:`~.refine.narrowed`) a piece
+    takes kept a byte."""
+    noreturn, status, outer, carries, *more = context
+    readers = more[0] if more else frozenset()
     status = status if status is not None else _named_type(["int"])
     params = _params(fd)
 
@@ -764,7 +768,12 @@ def _reduce(fd, taken, context):
     pieces = [
         p._replace(
             items=finished(
-                p.items, p.ret is None, types, stops, (_returned(fd, p, types, status), outer)
+                p.items,
+                p.ret is None,
+                types,
+                stops,
+                (_returned(fd, p, types, status), outer),
+                readers=readers,
             )
         )
         for p in pieces

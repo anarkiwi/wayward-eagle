@@ -14,7 +14,9 @@ from pycparser import c_ast
 from . import query as q
 from .fold import clash, facts, volatile
 from .refine import infinite
+from .separate import separating
 from .stmt import (
+    arms,
     block,
     braced,
     children,
@@ -32,18 +34,27 @@ class _Held(Exception):
     """A goto to the label is not where the rewrite can take it."""
 
 
-def rejoined(items, local, outer=None, depth=0):
+def rejoined(items, local, outer=None, depth=0, known=(None, None, frozenset())):
     """``items`` (nested lists first) with each label whose gotos all end paths through
     the ``if`` before it gone, where that keeps the cognitive complexity or lowers it;
-    ``local`` the function's variables, ``outer`` its file-scope declarators."""
+    ``local`` the function's variables, ``outer`` its file-scope declarators, ``known`` the
+    locals' types, the test of a statement that never returns and the callees storing
+    nothing, given the types a separating test (:mod:`~.separate`) where the paths' own fail."""
     arrays = {k for k, t in (outer or {}).items() if isinstance(t, c_ast.ArrayDecl)}
     counts = Counter(n.name for n in q.walk(braced(items)) if isinstance(n, c_ast.Goto))
-    return _Joiner(local, arrays, counts).list(items, depth)
+    types, stops, readers = known
+    context = None if types is None else (types, (outer, stops or _never, readers))
+    return _Joiner(local, arrays, counts, context).list(items, depth)
+
+
+def _never(_st):
+    return False
 
 
 class _Joiner:  # pylint: disable=too-few-public-methods
-    def __init__(self, local, arrays, counts):
+    def __init__(self, local, arrays, counts, context=None):
         self.local, self.arrays, self.counts = set(local), arrays, counts
+        self.context = context
 
     def list(self, items, depth):
         """``items`` rewritten, nested lists first, at nesting ``depth``."""
@@ -82,7 +93,11 @@ class _Joiner:  # pylint: disable=too-few-public-methods
         try:
             paths = self._paths(st, name, bool(between))
         except _Held:
-            return None
+            guard = self._separating(st, name) if between else None
+            kept = _dropped(st, name)
+            if guard is None or name in targets(kept):
+                return None
+            return self._joined(items, i, j, depth, kept + [iff(guard, between)])
         if not between:
             return self._joined(items, i, j, depth, _dropped(st, name))
         cond = reduce(
@@ -91,6 +106,12 @@ class _Joiner:  # pylint: disable=too-few-public-methods
         )
         guard = [iff(_not(copy.deepcopy(cond)), between)]
         return self._joined(items, i, j, depth, _dropped(st, name) + guard)
+
+    def _separating(self, st, name):
+        """The separating test (:func:`~.separate.separating`) of ``goto name`` in ``st``."""
+        if self.context is None:
+            return None
+        return separating(st, name, self.context[0], self.context[1])
 
     def _joined(self, items, i, j, depth, new):
         """``items`` with ``items[i : j + 1]`` replaced by ``new`` where that costs no more,
@@ -242,6 +263,8 @@ def _unended(items, name):
         return items[:-1]
     if isinstance(last, c_ast.If) and name in targets([last]):
         return items[:-1] + _dropped(last, name)
+    if isinstance(last, c_ast.Switch) and name in targets([last]):
+        return items[:-1] + [rebuild(last, [_unended(b, name) for _, b in arms(last)])]
     return items
 
 
