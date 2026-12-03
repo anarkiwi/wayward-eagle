@@ -35,23 +35,20 @@ def _placed(tail, placed):
     return copy.deepcopy(tail)
 
 
-def _sunk(
-    items, tail, label, placed, *, after=None, end=True
-):  # pylint: disable=too-many-arguments
+def _sunk(items, tail, label, placed, *, after=None):  # pylint: disable=too-many-arguments
     """``items`` then ``tail``, each ``goto label`` in ``items`` leaving past ``tail``: a copy
-    of ``tail`` (:func:`_placed`) on each path falling off their end (none for an arm
-    falling into the next, ``end`` false). In a ``switch`` arm (``after`` what follows the
-    ``switch``) a ``break`` takes ``after`` first and a ``goto label`` breaks."""
+    of ``tail`` (:func:`_placed`) on each path falling off their end. In a ``switch`` arm
+    (``after`` what follows the ``switch``) a ``break`` takes ``after`` first, as falling
+    off the arm's end does (an arm falling into the next ends in a fall, a jump), and a
+    ``goto label`` breaks."""
     for j, st in enumerate(items):
         if _gotos([st], label) or after is not None and _breaks(st):
             nested = isinstance(st, (c_ast.If, c_ast.Switch))
             if not nested and labels(items[j + 1 :]):
                 raise _Held(label)
-            rest = (
-                _sunk(items[j + 1 :], tail, label, placed, after=after, end=end) if nested else []
-            )
+            rest = _sunk(items[j + 1 :], tail, label, placed, after=after) if nested else []
             return [*items[:j], *_into(st, rest, label, placed, after)]
-    return items if ends_in_jump(items) or not end else [*items, *_placed(tail, placed)]
+    return items if ends_in_jump(items) else [*items, *_placed(tail, placed)]
 
 
 def _breaks(st):
@@ -74,12 +71,7 @@ def _into(st, rest, label, placed, after):
             return [c_ast.If(negate(st.cond), braced(els), braced([]), st.coord)]
         return [c_ast.If(st.cond, braced(then), braced(els), st.coord)]
     if isinstance(st, c_ast.Switch) and after is None:
-        bodies = arms(st)
-        last = len(bodies) - 1
-        lists = [
-            _sunk(b, rest, label, placed, after=rest, end=k == last)
-            for k, (_, b) in enumerate(bodies)
-        ]
+        lists = [_sunk(b, rest, label, placed, after=rest) for _, b in arms(st)]
         return [rebuild(st, lists)]
     raise _Held(label)
 

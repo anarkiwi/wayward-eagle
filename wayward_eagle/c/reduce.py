@@ -25,6 +25,7 @@ from .listflow import Graph
 from .refine import INT8, Rotation, refined
 from .shifts import definition, helpers, is_helper
 from .stmt import (
+    always,
     args_dropped,
     apart,
     LABELS,
@@ -53,6 +54,7 @@ from .stmt import (
     spliced,
     swap,
     unelsed,
+    voided,
     targets,
     writes,
 )
@@ -326,14 +328,20 @@ def _extraction(  # pylint: disable=too-many-arguments,too-many-positional-argum
     else:
         body = _recode(chunk, {**dict.fromkeys(same), **codes}, _ender(ret), At(fn.noreturn))
         body = body if ends_in_jump(body) else [*body, _end(ret)]
+    taken = always(body, codes, fn.noreturn) if not outs else None
+    if taken is not None:
+        body, ret = voided(body), None
     shared = names_in(body) & (names_in(rest) | set(fn.params)) & fn.local
     inputs = sorted(shared & Graph(body, fn.noreturn).live_in(), key=order)
     site, piece = call(xname, inputs), Piece(xname, inputs, body, ret)
     if outs:
-        return [c_ast.Assignment("=", c_ast.ID(ret), site)], piece, None
-    if not kinds:
-        return [site], piece, None
-    got, tmp = _site(xname, site, codes)
+        got, tmp = [c_ast.Assignment("=", c_ast.ID(ret), site)], None
+    elif taken is not None:
+        got, tmp = [site, JUMPS[taken]()], None
+    elif not kinds:
+        got, tmp = [site], None
+    else:
+        got, tmp = _site(xname, site, codes)
     return got, piece, tmp
 
 

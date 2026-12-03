@@ -1,6 +1,6 @@
 """Forward gotos sunk into the paths falling to their label (:mod:`wayward_eagle.c.sink`)."""
 
-from conftest import behaves
+from conftest import behaves, deep
 from wayward_eagle.c import sink, stmt
 
 
@@ -70,3 +70,27 @@ def test_a_label_after_a_goto_keeps_what_follows_it(cc, tmp_path):
     got = sink.sunk(cc.items(src))
     assert set(stmt.gotos(got)) <= stmt.labels(got)
     behaves(tmp_path, "void f(void) { " + src + " }")
+
+
+def test_an_arm_falling_off_its_end_leaves_the_switch_and_takes_the_tail(cc, tmp_path):
+    """An arm falling off its end (no ``break``: one an extraction left) leaves the
+    ``switch`` as a ``break`` does, so the tail after the ``switch`` that a ``goto`` in
+    another arm skips is on its path too: a tail of code for two such arms keeps the
+    ``goto``, and a site goes on both."""
+    src = "switch (p) { case 0: v1 = 1; break; case 1: v1 = 2; break; case 2: goto L9; }"
+    for tail, kept in (("k = v1 + 1;", True), ("w(v1);", False)):
+        items = cc.items(f"{src} {tail} L9:; w(k);")
+        stmt.arms(items[0])[1][1].pop()
+        got = sink.sunk(items)
+        if kept:
+            assert cc.text(got) == cc.text(items)
+        else:
+            body = {k: cc.text(b) for k, (_, b) in enumerate(stmt.arms(got[0]))}
+            assert "w(v1)" in body[0] and "w(v1)" in body[1] and not stmt.labels(got)
+    arm = deep(5, "w(c6); v1 = q + 1;")
+    behaves(
+        tmp_path,
+        "void f(void) { int v1 = 0; switch (p) { case 0: v1 = 1; break;"
+        f" case 1: {arm} break; case 2: {arm} break; case 3: w(9); goto L9; }}"
+        " k = v1 + k; L9:; w(k); }",
+    )
