@@ -100,7 +100,8 @@ Correctness, the criteria's veto:
 - 071, 072, 073 fail `-Werror`: a store guarded by `if (!skip_LABEL)` reads a variable set
   only on the paths that leave the flag clear, which clang cannot correlate
   (`-Wsometimes-uninitialized`); correct at run time;
-- 051 and 054 no longer finish their lift within liftcheck's 900 s.
+- 051 and 054 no longer finish their lift within liftcheck's 900 s (051 not within 1700 s
+  either): the reduction does not end, or takes far longer, with the structurer.
 
 The corpus disagrees with the readability set on the readability bounds: there the costs
 dominated, on the corpus the size and cognitive gains do. Size gains come from extraction
