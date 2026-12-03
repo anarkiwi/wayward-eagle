@@ -150,26 +150,34 @@ def test_a_goto_past_a_copy_that_holds_takes_the_copy(cc, tmp_path):
     """A label right after ``x = y`` takes its gotos before the copy where ``x == y``
     already holds at each (a copy of one type to the other on every path, neither stored
     since, and for a global no call or store through memory between), so the goto goes;
-    a call, a store to either, a ``volatile`` global, a copy of another type, or one goto
-    where it does not hold, keeps the label where it is."""
+    a call, a store to either (through memory too, for a local whose address is taken), a
+    ``volatile`` global, a copy of another type, or one goto where it does not hold, keeps
+    the label where it is."""
     src = (
         "void f(void) { int v1 = 0; if (p) { v1 = q + 1; k = v1; if (q) goto L1; w(1); }"
         " v1 = k; L1:; w(v1); }"
     )
     assert "goto" not in own(behaves(tmp_path, src))
-    head = "volatile int vk; char c;\n"
+    head = "volatile int vk; char c; int *pp;\n"
     unit = cc.unit(head + "void f(void) { int v1; v1 = 0; }")
     outer, types = r.declarators(unit), {"v1": unit.functions[-1].body.block_items[0].type}
     moved = retarget.retargeted(
         cc.items("if (q) { k = v1; goto L1; } v1 = k; L1:; w(v1);"), types, outer
     )
     assert cc.same(moved, "if (q) { k = v1; goto L1; } L1:; v1 = k; w(v1);")
+    types["v2"] = types["v1"]
+    pointed = "pp = &v1; if (q) { v2 = v1; k = 3; goto L1; } v1 = v2; L1:; w(v1);"
+    moved = retarget.retargeted(cc.items(pointed, head + "void f(void)"), types, outer)
+    want = cc.items(pointed.replace("v1 = v2; L1:;", "L1:; v1 = v2;"), head + "void f(void)")
+    assert cc.text(moved) == cc.text(want)
     for kept in (
         "if (q) { k = v1; x(); goto L1; } v1 = k; L1:; w(v1);",
         "if (q) { k = v1; v1 = 2; goto L1; } v1 = k; L1:; w(v1);",
         "if (q) { k = v1; goto L1; } if (p) goto L1; v1 = k; L1:; w(v1);",
         "if (q) { vk = v1; goto L1; } v1 = vk; L1:; w(v1);",
         "if (q) { c = v1; goto L1; } v1 = c; L1:; w(v1);",
+        "pp = &v1; if (q) { v2 = v1; *pp = 3; goto L1; } v1 = v2; L1:; w(v1);",
+        "pp = &v1; if (q) { v2 = v1; pp[0] = 3; goto L1; } v1 = v2; L1:; w(v1);",
     ):
         items = cc.items(kept, head + "void f(void)")
         assert retarget.retargeted(items, types, outer) == items, kept

@@ -244,7 +244,8 @@ reachability):
   file-scope scalar spelling no `volatile` among the declarators the caller passes as
   `outer`) is moved before it, again while that applies, where `x == y` holds at every goto
   to it: on every path from the entry a copy `x = y` or `y = x` is the last store to
-  either, and, when either is file-scope, no call and no store through a subscript,
+  either, and, when either is file-scope or a local whose address the piece takes, no call
+  and no store through a subscript,
   dereference or member lies between; the copy then changes nothing on the gotos' paths;
 - *sunk tails* (`wayward_eagle.c.sink`): a label every `goto` to which lies in the statements
   before it in its own list goes, the statements between the first of them and the label
