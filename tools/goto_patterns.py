@@ -1,7 +1,9 @@
 """The patterns behind the gotos of lifted C files, ranked by count:
-``goto_patterns.py [-I DIR]... [--jobs N] [--examples K] FILE...`` parses each file
+``goto_patterns.py [-I DIR]... [--jobs N] [--examples K] [--files TEXT] FILE...`` parses
+each file
 (directories ``-I`` and each file's own for headers) and sorts each goto into the first
-pattern that fits it (:data:`PATTERNS`), printing each pattern's gotos, files and examples."""
+pattern that fits it (:data:`PATTERNS`), printing each pattern's gotos, files and examples
+(``--files``: and the files holding a pattern naming ``TEXT``)."""
 
 import argparse
 import collections
@@ -204,6 +206,7 @@ def main(argv=None):  # pylint: disable=too-many-locals
     ap.add_argument("-I", dest="include", action="append", default=[])
     ap.add_argument("--jobs", type=int, default=2)
     ap.add_argument("--examples", type=int, default=3)
+    ap.add_argument("--files", default=None)
     ap.add_argument("paths", nargs="+")
     opts = ap.parse_args(argv)
     counts, files, examples, failed = collections.Counter(), collections.defaultdict(set), {}, []
@@ -224,6 +227,9 @@ def main(argv=None):  # pylint: disable=too-many-locals
         print(f"{n:6} {100 * n / max(total, 1):5.1f}% {len(files[pat]):5} files  {pat}")
         for ex in examples[pat][: opts.examples]:
             print(f"{'':20}{ex}")
+    if opts.files:
+        for path in sorted({p for pat, s in files.items() if opts.files in pat for p in s}):
+            print(f"file {path}")
     for path, err in failed:
         print(f"failed {path}: {err}")
     return 0
