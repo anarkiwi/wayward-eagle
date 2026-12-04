@@ -21,12 +21,11 @@ from .recut import recut as cut_again
 from .lockstep import lockstepped
 from .finish import finished
 from .fold import folded
-from .listflow import Graph
+from .listflow import Graph, unpassed
 from .refine import INT8, Rotation, refined
 from .shifts import definition, helpers, is_helper
 from .stmt import (
     always,
-    args_dropped,
     apart,
     LABELS,
     arms,
@@ -774,7 +773,7 @@ def _reduce(fd, taken, context):
     if len(secs) > 1:
         pieces.append(Piece(name, names, [call(sec, names) for sec in secs]))
     out = []
-    for p in pruned(derived(pieces, name, defs), name):
+    for p in pruned(derived(pieces, name, defs), name, set(types)):
         mine = {v: t for v, t in types.items() if v not in p.args}
         items = _clean(declare(p.items, mine))
         unread = [a for a in p.args if a not in names_in(items)]
@@ -944,9 +943,9 @@ def _join(pieces, k, fn):
     return out
 
 
-def pruned(pieces, top):
+def pruned(pieces, top, local=frozenset()):
     """``pieces`` without each parameter a ``static`` piece (not ``top``) never mentions, nor
-    its argument in each call of it."""
+    its argument in each call of it (:func:`~.listflow.unpassed`, ``local`` the variables)."""
     pieces = list(pieces)
     while True:
         for k, p in enumerate(pieces):
@@ -956,7 +955,7 @@ def pruned(pieces, top):
         else:
             return pieces
         pieces[k] = p._replace(args=[a for i, a in enumerate(p.args) if i not in gone])
-        pieces = [x._replace(items=args_dropped(x.items, p.name, gone)) for x in pieces]
+        pieces = [x._replace(items=unpassed(x.items, p.name, gone, local)) for x in pieces]
 
 
 def _void():

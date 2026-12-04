@@ -469,3 +469,23 @@ def test_a_block_every_path_of_which_leaves_one_way_is_called_then_left(cc):
         assert (piece.ret is None) == always, body
         values = [n.expr for n in q.walk(stmt.braced(piece.items)) if isinstance(n, c_ast.Return)]
         assert all(v is None for v in values) == always, body
+
+
+def test_an_argument_a_callee_never_reads_goes_and_its_dead_store_with_it(cc):
+    """A parameter a piece never mentions goes, and its argument from each call; a store to
+    a local passed only there is then dead and goes, its call kept, and the caller's own
+    parameter, now unmentioned, goes in turn; a global passed keeps its store."""
+    unit = cc.unit(
+        "void e(int, int); int h(int); void g2(int);\n"
+        "void f(int v1) { int v2; g2(v1); v1 = h(k); v2 = h(0); p = 1; e(v1, p); }"
+    )
+    items = r._normal(stmt.block(unit.functions[-1].body), {})  # pylint: disable=protected-access
+    pieces = [
+        r.Piece("f", ["v1"], items[:1]),
+        r.Piece("g2", ["v1"], items[1:]),
+        r.Piece("e", ["v1", "v2"], cc.items("x();")),
+    ]
+    got = {x.name: x for x in r.pruned(pieces, "f", LOCAL)}
+    assert got["e"].args == [] and got["g2"].args == []
+    assert cc.text(got["g2"].items) == "{ h(k); v2 = h(0); p = 1; e(); }"
+    assert cc.text(got["f"].items) == "{ g2(); }"

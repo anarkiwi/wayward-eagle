@@ -37,7 +37,7 @@ def finished(items, void, types, stops=None, typed=(None, None)):
     )
     items = shifted(folded(propagated(items, types, stops), types, *typed, stops), types)
     items = cased(undone(ranged(split(items), types), types, typed[1]))
-    items = trimmed(unstored(items, local, stops), void)
+    items = trimmed(unstored(items, local, stops, typed[1]), void)
     items = retargeted(items, types, typed[1], stops)
     items = rejoined(sunk(items), local, typed[1])
     return unelsed(items, stops or (lambda _st: False))

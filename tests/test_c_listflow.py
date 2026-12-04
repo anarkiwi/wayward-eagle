@@ -5,6 +5,7 @@ from pycparser import c_ast
 
 from conftest import LOCAL
 from wayward_eagle.c import listflow as flow, stmt
+from wayward_eagle.c import reduce as r
 
 INT = c_ast.TypeDecl(None, [], None, c_ast.IdentifierType(["int"]))
 TYPES = {v: INT for v in LOCAL}
@@ -110,11 +111,42 @@ def test_statements_never_reached_go(cc):
 
 
 def test_killed_and_copies_of_expressions(cc):
-    """Only ``=`` at the top of an expression, through commas, stores on every evaluation."""
+    """Only ``=`` at the top of an expression, through commas and the left of ``&&`` and
+    ``||``, stores on every evaluation."""
     (comma,) = cc.items("v1 = 1, v2 = 2;")
     (cond,) = cc.items("p && (v1 = 1);")
+    (first,) = cc.items("(v1 = q) || p;")
     assert flow.killed(comma) == {"v1", "v2"} and flow.killed(cond) == set()
+    assert flow.killed(first) == {"v1"}
     assert flow.copy_of(cc.items("v1 = v2;")[0]) == ("v1", "v2")
     assert flow.copy_of(cc.items("v1 = v1;")[0]) is None
     assert flow.true(c_ast.Constant("int", "1")) and not flow.true(c_ast.Constant("int", "0"))
     assert not flow.true(c_ast.Constant("int", "1.5e"))
+
+
+def test_a_read_after_a_store_in_its_own_evaluation_is_not_live(cc):
+    """A condition storing a variable then reading it, through commas, ``&&``, ``||`` and
+    ``?:``, leaves it dead before; a read before the store, or on a path past it, is live."""
+    live = {
+        "if (p && (v1 = q, !v1)) { x(); }": {"p", "q"},
+        "if ((v1 = q) || v1 == 2) { x(); }": {"q"},
+        "if ((v1 = q) ? v1 : 0) { x(); }": {"q"},
+        "if (p && (v1 = q)) { x(); } w(v1);": {"p", "q", "v1"},
+        "if (p && (q, !v1)) { x(); }": {"p", "q", "v1"},
+        "if ((v1 = v1 + 1, v1)) { x(); }": {"v1"},
+    }
+    for body, want in live.items():
+        assert flow.Graph(cc.items(body)).live_in() == want, body
+
+
+def test_dead_reads_of_array_elements_go(cc):
+    """A dead store of an element of a file-scope array goes; of one declared ``volatile``,
+    of a pointer or of an array not declared at file scope it stays."""
+    unit = cc.unit(
+        "uint8_t R[4]; volatile uint8_t V[4]; uint8_t *P;\n"
+        "void f(void) { int v1; v1 = R[p]; v1 = V[p]; v1 = P[p]; v1 = R[p] + V[0]; x(); }"
+    )
+    items = stmt.block(unit.functions[-1].body)[1:]
+    got = flow.unstored(items, {"v1"}, None, r.declarators(unit))
+    assert cc.text(got) == "{ v1 = V[p]; v1 = P[p]; v1 = R[p] + V[0]; x(); }"
+    assert cc.text(flow.unstored(items, {"v1"})) == cc.text(items)
