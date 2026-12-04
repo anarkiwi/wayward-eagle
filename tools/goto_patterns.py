@@ -15,6 +15,7 @@ from pycparser import c_ast
 from tqdm import tqdm
 
 from wayward_eagle.c import front
+from wayward_eagle.c import query as q
 
 LOOPS = (c_ast.For, c_ast.While, c_ast.DoWhile)
 
@@ -73,13 +74,12 @@ STATEMENTS = (
 )
 
 
-def _after(walk, label):
-    """The statements after ``label`` in its list, the list's holder, and the list."""
+def _list(walk, label):
+    """The statement list holding ``label``, and the label's index in it."""
     _, path, node = walk.labels[label]
     holder = path[-1] if path else None
     items = walk.ends.get(id(holder), []) if isinstance(holder, c_ast.Compound) else []
-    i = next((j for j, st in enumerate(items) if st is node), len(items))
-    return items[i + 1 :], path
+    return items, next((j for j, st in enumerate(items) if st is node), len(items))
 
 
 def _quiet(items):
@@ -88,22 +88,10 @@ def _quiet(items):
 
 def _holders(walk, name):
     """How many statements of the label's list before it hold a goto to it."""
-    _, path, node = walk.labels[name]
-    holder = path[-1] if path else None
-    items = walk.ends.get(id(holder), []) if isinstance(holder, c_ast.Compound) else []
-    count = 0
-    for st in items:
-        if st is node:
-            break
-        if any(isinstance(n, c_ast.Goto) and n.name == name for n in _nodes(st)):
-            count += 1
-    return count
-
-
-def _nodes(n):
-    yield n
-    for _, c in n.children():
-        yield from _nodes(c)
+    items, end = _list(walk, name)
+    return sum(
+        any(isinstance(n, c_ast.Goto) and n.name == name for n in q.walk(st)) for st in items[:end]
+    )
 
 
 def pattern(walk, at, path, goto):  # pylint: disable=too-many-return-statements
@@ -119,7 +107,8 @@ def pattern(walk, at, path, goto):  # pylint: disable=too-many-return-statements
     if any(isinstance(x, (*LOOPS, c_ast.Switch, c_ast.If, c_ast.Case)) for x in lpath[common:]):
         return PATTERNS[2]
     out = path[common:]
-    rest, _ = _after(walk, goto.name)
+    items, end = _list(walk, goto.name)
+    rest = items[end + 1 :]
     parent = lpath[-2] if len(lpath) > 1 else None
     if (
         isinstance(parent, LOOPS)
@@ -141,7 +130,6 @@ def pattern(walk, at, path, goto):  # pylint: disable=too-many-return-statements
 def _why(walk, out, goto):
     """What follows the goto in its own arms, the statements between its holder and its
     label, and the conditions it is under, are like: the first of :data:`WHYS` that holds."""
-    _, lpath, node = walk.labels[goto.name]
     after, inner = [], goto
     for x in reversed(out):
         if isinstance(x, c_ast.Compound):
@@ -149,22 +137,20 @@ def _why(walk, out, goto):
             at = next((i for i, st in enumerate(items) if st is inner), len(items))
             after += items[at + 1 :]
         inner = x
-    if any(isinstance(n, c_ast.Label) for st in after for n in _nodes(st)):
+    if any(isinstance(n, c_ast.Label) for st in after for n in q.walk(st)):
         return WHYS[0]
     if any(not isinstance(st, c_ast.EmptyStatement) for st in after):
         return WHYS[1]
-    holder = lpath[-1] if lpath else None
-    items = walk.ends.get(id(holder), []) if isinstance(holder, c_ast.Compound) else []
+    items, end = _list(walk, goto.name)
     top = out[0] if out else goto
     at = next((i for i, st in enumerate(items) if st is top), None)
-    end = next((i for i, st in enumerate(items) if st is node), len(items))
     between = items[at + 1 : end] if at is not None else []
     if not between:
         return WHYS[2]
-    if any(isinstance(n, c_ast.Label) for st in between for n in _nodes(st)):
+    if any(isinstance(n, c_ast.Label) for st in between for n in q.walk(st)):
         return WHYS[3]
     conds = [x.cond for x in out if isinstance(x, c_ast.If)]
-    if any(isinstance(n, (c_ast.Assignment, c_ast.FuncCall)) for c in conds for n in _nodes(c)):
+    if any(isinstance(n, (c_ast.Assignment, c_ast.FuncCall)) for c in conds for n in q.walk(c)):
         return WHYS[4]
     return WHYS[5]
 
