@@ -13,6 +13,7 @@ from typing import Callable, NamedTuple
 from pycparser import c_ast
 
 from . import query as q
+from . import rounds
 from .carry import carried
 from .consts import specialised
 from .derive import derivable, derived
@@ -39,7 +40,6 @@ from .stmt import (
     cost,
     ends_in_jump,
     fresh,
-    gotos,
     iff,
     is_fallthrough,
     is_goto,
@@ -306,15 +306,17 @@ def _extraction(  # pylint: disable=too-many-arguments,too-many-positional-argum
     xname, chunk, rest, fn, same=frozenset(), graph=None, outside=None
 ):
     """``(call site, piece, status variable)`` of extracting ``chunk`` to ``xname`` from a
-    function whose other statements are ``rest`` (control flow ``graph``), or None when a
-    goto crosses its edge, it falls into the next case, returns a value, or sets more than
-    one variable live on leaving it, or one and leaves early to elsewhere than its end;
-    ``outside``: None, or the labels the gotos of ``rest`` jump to."""
+    function whose other statements are ``rest`` (or a :class:`~.rounds.Spread` of it),
+    control flow ``graph``, or None when a goto crosses its edge, it falls into the next case,
+    returns a value, or sets more than one variable live on leaving it, or one and leaves
+    early to elsewhere than its end; ``outside``: None, or the labels ``rest`` jumps to."""
     kinds = _kinds(chunk, At(fn.noreturn))
     used = names_in(rest) if graph is None else graph.leaving(chunk)
     outs = sorted(writes(chunk) & used & fn.local)
     outside = targets(rest) if outside is None else outside
-    if kinds is None or labels(chunk) & outside or targets(chunk) - labels(chunk):
+    spread = isinstance(rest, rounds.Spread)
+    marks = rest.marks(chunk) if spread else (labels(chunk), targets(chunk))
+    if kinds is None or marks[0] & outside or marks[1] - marks[0]:
         return None
     kinds -= same
     if "return" in kinds and not fn.void:
@@ -331,7 +333,9 @@ def _extraction(  # pylint: disable=too-many-arguments,too-many-positional-argum
     taken = always(body, codes, fn.noreturn) if not outs else None
     if taken is not None:
         body, ret = voided(body), None
-    shared = names_in(body) & (names_in(rest) | set(fn.params)) & fn.local
+    mine = names_in(body) & fn.local
+    beyond = rest.beyond(chunk, mine) if spread else mine & names_in(rest)
+    shared = beyond | (mine & set(fn.params))
     inputs = sorted(shared & Graph(body, fn.noreturn).live_in(), key=order)
     site, piece = call(xname, inputs), Piece(xname, inputs, body, ret)
     if outs:
@@ -345,36 +349,32 @@ def _extraction(  # pylint: disable=too-many-arguments,too-many-positional-argum
     return got, piece, tmp
 
 
-def _best(name, items, fn):
+def _best(name, items, fn, gains=None):
     """``(block, extraction)`` of the nested block of ``items`` whose extraction
     (:func:`_extraction`) saves the most cognitive complexity, its call site counted, or
-    None when none saves any."""
-    best, gain, graph = None, 0, Graph(items, fn.noreturn)
+    None when none saves any (:func:`~.rounds.best`, ``gains`` kept between rounds)."""
     blocks = list(_blocks(items, 0, frozenset({"return"} if fn.void else ())))
-    seen, jumps = Counter(id(chunk) for chunk, _, _ in blocks), gotos(items)
-    for chunk, depth, same in blocks:
-        outside = set(jumps - gotos(chunk)) if seen[id(chunk)] == 1 else None
-        got = _extraction(name, chunk, apart(items, chunk, []), fn, same, graph, outside)
-        if got is not None:
-            g = cost(chunk, depth) - cost(got[1].items) - cost(got[0], depth)
-            if g > gain:
-                best, gain = (chunk, got), g
-    return best
+
+    def judge(chunk, rest, *more):
+        return _extraction(name, chunk, rest, fn, *more)
+
+    return rounds.best(items, blocks, judge, Graph(items, fn.noreturn), gains)
 
 
 def extracted(name, args, items, fn, ret=None):  # pylint: disable=too-many-locals
     """``([Piece], status variables)`` of function ``name`` (parameters ``args``, returning
     ``ret``) and the functions extracted from it: while above :data:`THRESHOLD`, the block
     saving the most (:func:`_best`) becomes ``NAME_xK`` and its call; each in turn."""
-    out, temps, k = [], set(), 0
+    out, temps, k, gains = [], set(), 0, rounds.Gains()
     fn = fn._replace(void=ret is None, params=args)
     while cost(items) > THRESHOLD:
         k = next(j for j in count(k + 1) if f"{name}_x{j}" not in fn.taken)
-        best = _best(f"{name}_x{k}", items, fn)
+        best = _best(f"{name}_x{k}", items, fn, gains)
         if best is None:
             break
         chunk, (site, piece, tmp) = best
-        items = swap(items, chunk, site)
+        gains.extracted(chunk)
+        items = apart(items, chunk, site)
         inner, more = extracted(
             piece.name, piece.args, ending(piece.items, _ender(piece.ret)), fn, piece.ret
         )

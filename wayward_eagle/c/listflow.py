@@ -4,6 +4,8 @@ copies. Sets of variables are bit masks over :attr:`Graph.bits`."""
 
 from __future__ import annotations
 
+import weakref
+
 from pycparser import c_ast
 
 from . import query as q
@@ -35,6 +37,18 @@ def killed(e):
     if isinstance(e, c_ast.ExprList):
         return set().union(*map(killed, e.exprs))
     return set()
+
+
+def _uses(e):
+    """``(reads, killed, writes)`` of expression ``e``, memoized: nodes are never changed
+    once built."""
+    got = _USES.get(e)
+    if got is None:
+        got = _USES[e] = (frozenset(q.reads(e)), frozenset(killed(e)), frozenset(q.writes(e)))
+    return got
+
+
+_USES = weakref.WeakKeyDictionary()
 
 
 def copy_of(e):
@@ -94,7 +108,7 @@ class Graph:  # pylint: disable=too-many-instance-attributes
 
     def __init__(self, items, stops=None):
         self.stops = stops or _never
-        self.bits, self.succ, self.expr = {}, [], []
+        self.bits, self.succ, self.expr, self._order = {}, [], [], []
         self.use, self.kill, self.store = [], [], []
         self.heads, self.span, self.after, self.at, self.labels = {}, {}, {}, {}, {}
         gotos = []
@@ -114,15 +128,22 @@ class Graph:  # pylint: disable=too-many-instance-attributes
 
     def names(self, mask):
         """The variables of ``mask``."""
-        return {v for v, b in self.bits.items() if mask >> b & 1}
+        if len(self._order) != len(self.bits):
+            self._order = list(self.bits)
+        out = set()
+        while mask:
+            low = mask & -mask
+            out.add(self._order[low.bit_length() - 1])
+            mask ^= low
+        return out
 
     def _node(self, e, succ=()):
         self.succ.append(list(succ))
         self.expr.append(e)
-        none = e is None
-        self.use.append(0 if none else self.mask(q.reads(e)))
-        self.kill.append(0 if none else self.mask(killed(e)))
-        self.store.append(0 if none else self.mask(q.writes(e)))
+        r, k, w = ((), (), ()) if e is None else _uses(e)
+        self.use.append(self.mask(r))
+        self.kill.append(self.mask(k))
+        self.store.append(self.mask(w))
         return len(self.succ) - 1
 
     def _list(self, items, nxt, brk, cont, fall):  # pylint: disable=too-many-arguments
