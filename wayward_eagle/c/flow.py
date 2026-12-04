@@ -571,9 +571,9 @@ class Flow:  # pylint: disable=too-many-instance-attributes
         return [(self.defs[i], xs) for i, xs in sorted(uses.items()) if i not in bad]
 
     def edge_copies(self):
-        """``[(join, variable id, [def])]`` of each join and variable two or more distinct
-        copies reach on its incoming edges, each the last store to it on every path of its
-        edge, the variable not read since: the copies an out-of-SSA translation leaves."""
+        """``[(join, variable id, [def])]`` of each join but the exit and variable two or more
+        distinct copies reach on its incoming edges, each the last store to it on every path of
+        its edge, the variable not read since: the copies an out-of-SSA translation leaves."""
         n = len(self.cfg.nodes)
         gen, kill = [0] * n, [0] * n
         for i, d in enumerate(self.defs):
@@ -585,6 +585,8 @@ class Flow:  # pylint: disable=too-many-instance-attributes
         out = self._solved(gen, kill, (1 << len(self.defs)) - 1)[1]
         found = []
         for j in self.cfg.joins():
+            if j == self.cfg.exit:
+                continue
             by_var = {}
             for p in self.cfg.pred[j]:
                 for i in bits(out[p]):

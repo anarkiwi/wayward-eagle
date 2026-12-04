@@ -9,14 +9,16 @@ from pycparser import c_ast
 from . import query as q
 from .ints import MODELS, Int, constant, promoted, type_of, value
 from .stmt import (
+    args_dropped,
     arms,
     assigned,
     block,
+    braced,
     children,
     dropped,
     heads,
     is_fallthrough,
-    pure,
+    PURE,
     rehead,
     remap,
     spliced,
@@ -29,12 +31,33 @@ def _never(_st):
 
 def killed(e):
     """The variables expression ``e`` stores to on every evaluation: the targets of ``=`` at
-    its top level, through comma expressions."""
+    its top level, through comma expressions and the left operand of ``&&`` and ``||``."""
     if isinstance(e, c_ast.Assignment) and e.op == "=" and isinstance(e.lvalue, c_ast.ID):
         return {e.lvalue.name} | killed(e.rvalue)
     if isinstance(e, c_ast.ExprList):
         return set().union(*map(killed, e.exprs))
+    if isinstance(e, c_ast.BinaryOp) and e.op in ("&&", "||"):
+        return killed(e.left)
     return set()
+
+
+def exposed(e):
+    """The variables expression ``e`` may read before storing to them in the same
+    evaluation: its reads but those after a store :func:`killed` sequences before them, in
+    comma expressions, ``&&``, ``||`` and ``?:``."""
+    if isinstance(e, c_ast.ExprList):
+        out, gone = set(), set()
+        for x in e.exprs:
+            out |= exposed(x) - gone
+            gone |= killed(x)
+        return out
+    if isinstance(e, c_ast.BinaryOp) and e.op in ("&&", "||"):
+        return exposed(e.left) | (exposed(e.right) - killed(e.left))
+    if isinstance(e, c_ast.TernaryOp):
+        return exposed(e.cond) | ((exposed(e.iftrue) | exposed(e.iffalse)) - killed(e.cond))
+    if isinstance(e, c_ast.Assignment) and e.op == "=" and isinstance(e.lvalue, c_ast.ID):
+        return exposed(e.rvalue)
+    return set(q.reads(e))
 
 
 def copy_of(e):
@@ -95,7 +118,7 @@ class Graph:  # pylint: disable=too-many-instance-attributes
     def __init__(self, items, stops=None):
         self.stops = stops or _never
         self.bits, self.succ, self.expr = {}, [], []
-        self.use, self.kill, self.store = [], [], []
+        self.use, self.kill, self.store, self.gen = [], [], [], []
         self.heads, self.span, self.after, self.at, self.labels = {}, {}, {}, {}, {}
         gotos = []
         self._gotos = gotos
@@ -121,6 +144,7 @@ class Graph:  # pylint: disable=too-many-instance-attributes
         self.expr.append(e)
         none = e is None
         self.use.append(0 if none else self.mask(q.reads(e)))
+        self.gen.append(0 if none else self.mask(exposed(e)))
         self.kill.append(0 if none else self.mask(killed(e)))
         self.store.append(0 if none else self.mask(q.writes(e)))
         return len(self.succ) - 1
@@ -204,7 +228,7 @@ class Graph:  # pylint: disable=too-many-instance-attributes
                 out = 0
                 for s in self.succ[n]:
                     out |= live[s]
-                got = self.use[n] | (out & ~self.kill[n])
+                got = self.gen[n] | (out & ~self.kill[n])
                 if got != live[n]:
                     live[n] = got
                     todo += preds[n]
@@ -284,23 +308,54 @@ def reachable(items, stops=None):
     return dropped(items, gone)
 
 
-def unstored(items, local, stops=None):
+def unstored(items, local, stops=None, outer=None):
     """``items`` without each store ``v = e;`` to a variable of ``local`` dead after it: gone
-    when ``e`` is computed from variables and constants alone, ``e;`` when it calls or
-    stores (its effects kept)."""
+    when ``e`` is computed from variables, constants and elements of arrays ``outer`` (the
+    file-scope declarators) declares, none ``volatile``; ``e;`` when it calls or stores."""
     while True:
         graph, new = Graph(items, stops), {}
         for lst, i, st in _positions(items):
             if assigned(st) in local and st.lvalue.name not in graph.live_out(
                 graph.at[(id(lst), i)]
             ):
-                if pure(st.rvalue):
+                if _reads_only(st.rvalue, outer or {}):
                     new[(id(lst), i)] = []
                 elif q.calls(st.rvalue) or q.writes(st.rvalue):
                     new[(id(lst), i)] = [st.rvalue]
         if not new:
             return items
         items = spliced(items, lambda lst, i, st, new=new: new.get((id(lst), i), [st]))
+
+
+def _reads_only(e, outer):
+    """Whether ``e`` is computed from variables, constants and elements of the arrays
+    ``outer`` declares, none ``volatile``."""
+    for n in q.walk(e):
+        if isinstance(n, c_ast.ArrayRef):
+            t = outer.get(n.name.name) if isinstance(n.name, c_ast.ID) else None
+            quiet = isinstance(t, c_ast.ArrayDecl) and not any(
+                "volatile" in (getattr(x, "quals", None) or ()) for x in q.walk(t)
+            )
+            if not quiet:
+                return False
+        elif not (isinstance(n, PURE) or (isinstance(n, c_ast.UnaryOp) and n.op in "-+~!")):
+            return False
+    return True
+
+
+def unpassed(items, name, gone, local):
+    """``items`` with the arguments at the positions ``gone`` left out of each call of
+    ``name`` (:func:`~.stmt.args_dropped`), each store to a variable of ``local`` so passed
+    then dead after it left out too (:func:`unstored`)."""
+    passed = {
+        a.name
+        for n in q.walk(braced(items))
+        if isinstance(n, c_ast.FuncCall) and q.callee(n) == name
+        for i, a in enumerate(q.arguments(n))
+        if i in gone and isinstance(a, c_ast.ID)
+    }
+    items = args_dropped(items, name, gone)
+    return unstored(items, passed & set(local)) if passed & set(local) else items
 
 
 def propagated(items, types, stops=None):

@@ -464,6 +464,7 @@ def test_copy_variable(tmp_path, body, detail):
         ("int f(int a, int c) { int v = a; if (c) { g = 1; } return v; }", 0),
         ("int f(int a, int c) { int v; if (c) { v = a; g = v; } else { v = 2; } return v; }", 0),
         ("int f(int a, int c) { int v = 1; if (c) { v = a; } return v; }", 1),
+        ("void f(int a, int c) { int v = 0; if (c) { v = a; return; } tick(); }", 0),
         ("int f(int a) { int v = 0; while (g) { tick(); v = a; } return v; }", 1),
         ("int f(void) { int v = 0; while (v < 3) { v = v + 1; } return v; }", 0),
         ("int f(int a) { int v = 0; l: tick(); if (g) { v = a; goto l; } return v; }", 1),
