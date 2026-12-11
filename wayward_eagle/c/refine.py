@@ -347,42 +347,63 @@ def common(st, own):
     return lead, _unchain(st, ifs, lists), tail
 
 
-def _jumped(items, own):
+def _jumped(items, own, pairs=frozenset()):
     """``items`` with the statements leading both the then arm of each ``if`` without
     ``else`` whose then arm ends in a jump and the statements following it, that may run
-    before its condition (:func:`_hoistable`), moved before it."""
+    before its condition (:func:`_hoistable`), moved before it unless that repeats a pair
+    of ``pairs`` (:func:`_repeats`)."""
     out, rest = [], list(items)
     while rest:
         st = rest.pop(0)
         if isinstance(st, c_ast.If) and not block(st.iffalse) and ends_in_jump(block(st.iftrue)):
-            then, lead = list(block(st.iftrue)), []
+            then, n = list(block(st.iftrue)), 0
             while (
-                len(then) > 1
-                and rest
-                and q.key(then[0]) == q.key(rest[0])
-                and _hoistable(then[0], [st.cond], own, False)
+                n < len(then) - 1
+                and n < len(rest)
+                and q.key(then[n]) == q.key(rest[n])
+                and _hoistable(then[n], [st.cond], own, False)
             ):
-                lead.append(then.pop(0))
-                rest.pop(0)
-            if lead:
-                out += lead
-                st = c_ast.If(st.cond, braced(then), st.iffalse, st.coord)
+                n += 1
+            if n and not _repeats(out, then[:n], pairs):
+                out += then[:n]
+                del rest[:n]
+                st = c_ast.If(st.cond, braced(then[n:]), st.iffalse, st.coord)
         out.append(st)
     return out
 
 
-def refined(items, own):
+def _pairs(items):
+    """The keys of each two statements one after the other in a list of ``items``."""
+    return frozenset(
+        (q.key(lst[i]), q.key(lst[i + 1])) for lst, i, _ in positions(items) if i + 1 < len(lst)
+    )
+
+
+def _repeats(out, lead, pairs):
+    """Whether statements ``lead`` moved after the last of ``out`` make with it a pair of
+    statements ``pairs`` holds: two statements the function has one after the other
+    elsewhere, a repeated sequence."""
+    return bool(out and lead) and (q.key(out[-1]), q.key(lead[0])) in pairs
+
+
+def refined(items, own, pairs=None):
     """``items`` with each nested list refined, statements common to every arm moved out
     (:func:`common`; the statements following an ``if`` whose then arm ends in a jump taken
-    as its other arm, :func:`_jumped`), each loop sequenced where that costs less
+    as its other arm, :func:`_jumped`) unless one moved before it repeats a pair of
+    statements of ``items`` (:func:`_repeats`), each loop sequenced where that costs less
     (:func:`sequenced`), shaped (:func:`shaped`) and counted (:func:`counted`); ``own`` the
     function's variables."""
+    pairs = _pairs(items) if pairs is None else pairs
     out = []
-    for st in mapped(items, lambda sub: refined(sub, own)):
+    for st in mapped(items, lambda sub: refined(sub, own, pairs)):
         tail = []
         if isinstance(st, (c_ast.If, c_ast.Switch)):
-            lead, st, tail = common(st, own)
-            out += lead
+            lead, moved, tail = common(st, own)
+            if _repeats(out, lead, pairs):
+                tail = []
+            else:
+                out += lead
+                st = moved
         if isinstance(st, q.LOOPS):
             seq = sequenced(st)
             if seq is not None and cost(seq) < cost([st]):
@@ -394,7 +415,7 @@ def refined(items, own):
                 del out[j]
         out.append(st)
         out += tail
-    return _jumped(out, own)
+    return _jumped(out, own, pairs)
 
 
 def _loops(items):

@@ -56,6 +56,7 @@ from .stmt import (
     rebuild,
     returning,
     settled,
+    size,
     spliced,
     swap,
     unelsed,
@@ -66,20 +67,24 @@ from .stmt import (
 
 #: The cognitive complexity above which nested blocks are extracted (SonarQube's default).
 THRESHOLD = 25
+#: The statements above which a function is cut though under :data:`THRESHOLD`: about one
+#: printed page, rule 4 of Holzmann's "Power of Ten" (one statement per line).
+SIZE = 60
 #: What a function returning an exit code returns (:class:`Piece`).
 STATUS = "status"
 
 
 class Function(NamedTuple):
     """What the rewrites know of a C function: its parameters, its other variables, whether
-    it returns nothing, whether a statement is a call that never returns, and the names its
-    pieces may not take."""
+    it returns nothing, whether a statement is a call that never returns, the names its
+    pieces may not take, and whether it returns an exit code (:data:`STATUS`)."""
 
     params: list
     local: set
     void: bool
     noreturn: Callable = never
     taken: frozenset = frozenset()
+    status: bool = False
 
 
 class Piece(NamedTuple):
@@ -196,11 +201,13 @@ JUMPS = {"return": returning, "break": c_ast.Break, "continue": c_ast.Continue}
 
 class At(NamedTuple):
     """Where a statement is in the block being judged: the loops and ``switch`` statements
-    around it inside the block, and which statements are calls that never return."""
+    around it inside the block, which statements are calls that never return, and whether
+    the block's function returns exit codes, each ``return`` of a constant an exit of its own."""
 
     noreturn: Callable
     loops: int = 0
     switches: int = 0
+    codes: bool = False
 
     def into(self, st):
         """Where the statements nested in ``st`` are."""
@@ -208,6 +215,7 @@ class At(NamedTuple):
             self.noreturn,
             self.loops + isinstance(st, q.LOOPS),
             self.switches + isinstance(st, c_ast.Switch),
+            self.codes,
         )
 
 
@@ -217,7 +225,11 @@ def _kind(st, k, items, at):
     if is_fallthrough(st):
         return None
     if isinstance(st, c_ast.Return):
-        return "stay" if k and at.noreturn(items[k - 1]) else "return"
+        if k and at.noreturn(items[k - 1]):
+            return "stay"
+        if at.codes and isinstance(st.expr, c_ast.Constant):
+            return ("return", st.expr.value)
+        return "return"
     if isinstance(st, c_ast.Break) and not at.loops + at.switches:
         return "break"
     return "continue" if isinstance(st, c_ast.Continue) and not at.loops else "stay"
@@ -283,16 +295,22 @@ def _end(ret):
     return returning(0 if ret == STATUS else ret)
 
 
+def _jump(kind):
+    """The jump taking exit ``kind``: a ``("return", code)`` of a function returning exit
+    codes returns that code."""
+    return returning(kind[1]) if isinstance(kind, tuple) else JUMPS[kind]()
+
+
 def _site(xname, site, codes):
     """``(call site, status variable)`` of extracted function ``xname`` (its call ``site``)
     returning exit ``codes`` (``{kind: code}``): one test of the call for one exit, else the
     status in ``NAME_k`` and a test per exit."""
     if len(codes) == 1:
         (kind,) = codes
-        return [iff(site, [JUMPS[kind]()])], None
+        return [iff(site, [_jump(kind)])], None
     tmp = f"{xname}_k"
     tests = [
-        iff(c_ast.BinaryOp("==", c_ast.ID(tmp), c_ast.Constant("int", str(c))), [JUMPS[kind]()])
+        iff(c_ast.BinaryOp("==", c_ast.ID(tmp), c_ast.Constant("int", str(c))), [_jump(kind)])
         for kind, c in codes.items()
     ]
     return [c_ast.Assignment("=", c_ast.ID(tmp), site), *tests], tmp
@@ -305,24 +323,28 @@ def _extraction(  # pylint: disable=too-many-arguments,too-many-positional-argum
     function whose other statements are ``rest`` (control flow ``graph``), or None when a
     goto crosses its edge, it falls into the next case, returns a value, or sets more than
     one variable live on leaving it, or one and leaves early to elsewhere than its end;
-    ``outside``: None, or the labels the gotos of ``rest`` jump to."""
-    kinds = _kinds(chunk, At(fn.noreturn))
+    ``outside``: None, or the labels the gotos of ``rest`` jump to. In a function returning
+    exit codes, a block every path of which returns is returned (:func:`_passed`)."""
+    at = At(fn.noreturn, codes=fn.status)
+    kinds = _kinds(chunk, at)
     used = names_in(rest) if graph is None else graph.leaving(chunk)
     outs = sorted(writes(chunk) & used & fn.local)
     outside = targets(rest) if outside is None else outside
     if kinds is None or labels(chunk) & outside or targets(chunk) - labels(chunk):
         return None
+    if fn.status and not outs and _returns(kinds) and ends_in_jump(chunk, fn.noreturn):
+        return _passed(xname, chunk, rest, fn)
     kinds -= same
     if "return" in kinds and not fn.void:
         return None
     if (kinds and outs) or len(outs) > 1:
         return None
     ret = outs[0] if outs else STATUS
-    codes = {kind: c for c, kind in enumerate(sorted(kinds), 1)}
+    codes = {kind: c for c, kind in enumerate(sorted(kinds, key=str), 1)}
     if not kinds and not outs:
-        body, ret = _recode(chunk, dict.fromkeys(same), returning, At(fn.noreturn)), None
+        body, ret = _recode(chunk, dict.fromkeys(same), returning, at), None
     else:
-        body = _recode(chunk, {**dict.fromkeys(same), **codes}, _ender(ret), At(fn.noreturn))
+        body = _recode(chunk, {**dict.fromkeys(same), **codes}, _ender(ret), at)
         body = body if ends_in_jump(body) else [*body, _end(ret)]
     taken = always(body, codes, fn.noreturn) if not outs else None
     if taken is not None:
@@ -333,7 +355,7 @@ def _extraction(  # pylint: disable=too-many-arguments,too-many-positional-argum
     if outs:
         got, tmp = [c_ast.Assignment("=", c_ast.ID(ret), site)], None
     elif taken is not None:
-        got, tmp = [site, JUMPS[taken]()], None
+        got, tmp = [site, _jump(taken)], None
     elif not kinds:
         got, tmp = [site], None
     else:
@@ -341,30 +363,50 @@ def _extraction(  # pylint: disable=too-many-arguments,too-many-positional-argum
     return got, piece, tmp
 
 
-def _best(name, items, fn):
-    """``(block, extraction)`` of the nested block of ``items`` whose extraction
-    (:func:`_extraction`) saves the most cognitive complexity, its call site counted, or
-    None when none saves any."""
-    best, gain, graph = None, 0, Graph(items, fn.noreturn)
+def _returns(kinds):
+    """Whether exit ``kinds`` are all returns."""
+    return all(isinstance(k, tuple) or k == "return" for k in kinds)
+
+
+def _passed(xname, chunk, rest, fn):
+    """The extraction of ``chunk`` of a function returning exit codes, every path of which
+    returns one: ``return xname(..);``, the piece returning the same codes."""
+    body = copy.deepcopy(chunk)
+    shared = names_in(body) & (names_in(rest) | set(fn.params)) & fn.local
+    inputs = sorted(shared & Graph(body, fn.noreturn).live_in(), key=order)
+    return [c_ast.Return(call(xname, inputs))], Piece(xname, inputs, body, STATUS), None
+
+
+def _extractions(name, items, fn):
+    """``(block, extraction, gain)`` of each nested block of ``items`` that can be extracted
+    (:func:`_extraction`), ``gain`` the cognitive complexity it saves, its call site counted."""
+    graph = Graph(items, fn.noreturn)
     blocks = list(_blocks(items, 0, frozenset({"return"} if fn.void else ())))
     seen, jumps = Counter(id(chunk) for chunk, _, _ in blocks), gotos(items)
     for chunk, depth, same in blocks:
         outside = set(jumps - gotos(chunk)) if seen[id(chunk)] == 1 else None
         got = _extraction(name, chunk, apart(items, chunk, []), fn, same, graph, outside)
         if got is not None:
-            g = cost(chunk, depth) - cost(got[1].items) - cost(got[0], depth)
-            if g > gain:
-                best, gain = (chunk, got), g
+            yield chunk, got, cost(chunk, depth) - cost(got[1].items) - cost(got[0], depth)
+
+
+def _best(name, items, fn):
+    """``(block, extraction)`` of the nested block of ``items`` whose extraction saves the
+    most cognitive complexity, its call site counted, or None when none saves any."""
+    best, gain = None, 0
+    for chunk, got, g in _extractions(name, items, fn):
+        if g > gain:
+            best, gain = (chunk, got), g
     return best
 
 
 def extracted(name, args, items, fn, ret=None):  # pylint: disable=too-many-locals
     """``([Piece], status variables)`` of function ``name`` (parameters ``args``, returning
-    ``ret``) and the functions extracted from it: while above :data:`THRESHOLD`, the block
-    saving the most (:func:`_best`) becomes ``NAME_xK`` and its call; each in turn."""
+    ``ret``) and the functions extracted from it: while above :data:`THRESHOLD` or
+    :data:`SIZE`, the block :func:`_best` picks becomes ``NAME_xK`` and its call; each in turn."""
     out, temps, k = [], set(), 0
-    fn = fn._replace(void=ret is None, params=args)
-    while cost(items) > THRESHOLD:
+    fn = fn._replace(void=ret is None, params=args, status=ret == STATUS)
+    while cost(items) > THRESHOLD or size(items) > SIZE:
         k = next(j for j in count(k + 1) if f"{name}_x{j}" not in fn.taken)
         best = _best(f"{name}_x{k}", items, fn)
         if best is None:

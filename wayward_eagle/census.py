@@ -365,15 +365,24 @@ class Unit:  # pylint: disable=too-many-instance-attributes
     @functools.cached_property
     def _statuses(self):
         """Names of the functions defined here returning an integer whose every ``return``
-        returns a constant (an exit code)."""
-        out = set()
-        for f in self.functions:
-            rets = [n.expr for n in q.walk(f) if isinstance(n, c_ast.Return)]
-            if rets and all(
-                r is not None and self.constant(r) and self.integer(self.c.sema[r].converted)
-                for r in rets
-            ):
-                out.add(f.decl.name)
+        returns an exit code: a constant, or the call of such a function (its codes passed
+        on) whose arguments have no effect."""
+        out, changed = set(), True
+
+        def code(r):
+            if r is None or not self.integer(self.c.sema[r].converted):
+                return False
+            if isinstance(r, c_ast.FuncCall) and q.callee(r) in out:
+                return not any(self.effects(a) for a in q.arguments(r))
+            return self.constant(r)
+
+        while changed:
+            changed = False
+            for f in self.functions:
+                rets = [n.expr for n in q.walk(f) if isinstance(n, c_ast.Return)]
+                if f.decl.name not in out and rets and all(map(code, rets)):
+                    out.add(f.decl.name)
+                    changed = True
         return out
 
     def status(self, name):
