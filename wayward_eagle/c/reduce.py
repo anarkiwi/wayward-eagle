@@ -7,7 +7,6 @@ from __future__ import annotations
 import copy
 from collections import Counter
 from functools import partial
-from itertools import count
 from typing import Callable, NamedTuple
 
 from pycparser import c_ast
@@ -19,14 +18,13 @@ from .derive import derivable, derived
 from .naming import named
 from .recut import recut as cut_again
 from .lockstep import lockstepped
+from .extract import STATUS, At, Piece, _kinds, ending, extracted
 from .finish import finished
 from .fold import folded
 from .listflow import Graph, unpassed
 from .refine import INT8, Rotation, refined
 from .shifts import definition, helpers, is_helper
 from .stmt import (
-    always,
-    apart,
     LABELS,
     arms,
     assigned,
@@ -39,11 +37,8 @@ from .stmt import (
     ends_in_jump,
     first_of,
     fresh,
-    gotos,
     iff,
-    is_fallthrough,
     is_goto,
-    is_jump,
     is_site,
     labels,
     names_in,
@@ -56,22 +51,11 @@ from .stmt import (
     rebuild,
     returning,
     settled,
-    size,
     spliced,
     swap,
     unelsed,
-    voided,
     targets,
-    writes,
 )
-
-#: The cognitive complexity above which nested blocks are extracted (SonarQube's default).
-THRESHOLD = 25
-#: The statements above which a function is cut though under :data:`THRESHOLD`: about one
-#: printed page, rule 4 of Holzmann's "Power of Ten" (one statement per line).
-SIZE = 60
-#: What a function returning an exit code returns (:class:`Piece`).
-STATUS = "status"
 
 
 class Function(NamedTuple):
@@ -85,16 +69,6 @@ class Function(NamedTuple):
     noreturn: Callable = never
     taken: frozenset = frozenset()
     status: bool = False
-
-
-class Piece(NamedTuple):
-    """A function of the rewritten C: its name, parameters, statements and what it returns
-    (None nothing, :data:`STATUS` an exit code, else the variable it names)."""
-
-    name: str
-    args: list
-    items: list
-    ret: str | None = None
 
 
 def sections(items, local, stops=never):
@@ -195,237 +169,6 @@ def _pieces(sec, items, fn):
     return out, temps
 
 
-#: The jump each kind of exit from a block takes.
-JUMPS = {"return": returning, "break": c_ast.Break, "continue": c_ast.Continue}
-
-
-class At(NamedTuple):
-    """Where a statement is in the block being judged: the loops and ``switch`` statements
-    around it inside the block, which statements are calls that never return, and whether
-    the block's function returns exit codes, each ``return`` of a constant an exit of its own."""
-
-    noreturn: Callable
-    loops: int = 0
-    switches: int = 0
-    codes: bool = False
-
-    def into(self, st):
-        """Where the statements nested in ``st`` are."""
-        return At(
-            self.noreturn,
-            self.loops + isinstance(st, q.LOOPS),
-            self.switches + isinstance(st, c_ast.Switch),
-            self.codes,
-        )
-
-
-def _kind(st, k, items, at):
-    """The kind of exit jump ``st`` (statement ``k`` of ``items``) takes out of the block,
-    ``"stay"`` for none, None for a fall into the next case, which no extraction carries."""
-    if is_fallthrough(st):
-        return None
-    if isinstance(st, c_ast.Return):
-        if k and at.noreturn(items[k - 1]):
-            return "stay"
-        if at.codes and isinstance(st.expr, c_ast.Constant):
-            return ("return", st.expr.value)
-        return "return"
-    if isinstance(st, c_ast.Break) and not at.loops + at.switches:
-        return "break"
-    return "continue" if isinstance(st, c_ast.Continue) and not at.loops else "stay"
-
-
-def _kinds(items, at):
-    """The kinds of exit control leaves ``items`` by other than their end (``return``,
-    ``break``, ``continue``), or None when it may fall into the next case."""
-    out = set()
-    for k, st in enumerate(items):
-        if is_jump(st):
-            got = {_kind(st, k, items, at)}
-        else:
-            got = set()
-            for sub in children(st):
-                inner = _kinds(sub, at.into(st))
-                if inner is None:
-                    return None
-                got |= inner
-        if None in got:
-            return None
-        out |= got
-    return out - {"stay"}
-
-
-def _recode(items, codes, end, at):
-    """``items`` with each exit of a kind in ``codes`` returning its code (``end()`` for
-    None), and each other return (one after a call that never returns) ``end()``."""
-    out = []
-    for k, st in enumerate(items):
-        if is_jump(st):
-            kind = _kind(st, k, items, at)
-            if kind in codes:
-                st = end() if codes[kind] is None else returning(codes[kind])
-            elif isinstance(st, c_ast.Return):
-                st = end()
-        else:
-            st = nested(st, lambda sub, inner=at.into(st): _recode(sub, codes, end, inner))
-        out.append(st)
-    return out
-
-
-def _blocks(items, depth=0, same=frozenset()):
-    """``(block, depth, same)`` of each statement list nested in ``items`` at the nesting of
-    its statements, ``same`` the kinds of exit that go where falling off its end does
-    (``continue`` from a loop body, ``break`` from a case body, an arm ending ``items``)."""
-    for k, st in enumerate(items):
-        if isinstance(st, q.LOOPS):
-            inner = frozenset({"continue"})
-        elif isinstance(st, c_ast.Switch):
-            inner = frozenset({"break"})
-        else:
-            inner = same if k == len(items) - 1 else frozenset()
-        for sub in children(st):
-            yield sub, depth + 1, inner
-            yield from _blocks(sub, depth + 1, inner)
-
-
-def _end(ret):
-    """A fresh jump ending a function that returns ``ret`` (:class:`Piece`)."""
-    if ret is None:
-        return returning()
-    return returning(0 if ret == STATUS else ret)
-
-
-def _jump(kind):
-    """The jump taking exit ``kind``: a ``("return", code)`` of a function returning exit
-    codes returns that code."""
-    return returning(kind[1]) if isinstance(kind, tuple) else JUMPS[kind]()
-
-
-def _site(xname, site, codes):
-    """``(call site, status variable)`` of extracted function ``xname`` (its call ``site``)
-    returning exit ``codes`` (``{kind: code}``): one test of the call for one exit, else the
-    status in ``NAME_k`` and a test per exit."""
-    if len(codes) == 1:
-        (kind,) = codes
-        return [iff(site, [_jump(kind)])], None
-    tmp = f"{xname}_k"
-    tests = [
-        iff(c_ast.BinaryOp("==", c_ast.ID(tmp), c_ast.Constant("int", str(c))), [_jump(kind)])
-        for kind, c in codes.items()
-    ]
-    return [c_ast.Assignment("=", c_ast.ID(tmp), site), *tests], tmp
-
-
-def _extraction(  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
-    xname, chunk, rest, fn, same=frozenset(), graph=None, outside=None
-):
-    """``(call site, piece, status variable)`` of extracting ``chunk`` to ``xname`` from a
-    function whose other statements are ``rest`` (control flow ``graph``), or None when a
-    goto crosses its edge, it falls into the next case, returns a value, or sets more than
-    one variable live on leaving it, or one and leaves early to elsewhere than its end;
-    ``outside``: None, or the labels the gotos of ``rest`` jump to. In a function returning
-    exit codes, a block every path of which returns is returned (:func:`_passed`)."""
-    at = At(fn.noreturn, codes=fn.status)
-    kinds = _kinds(chunk, at)
-    used = names_in(rest) if graph is None else graph.leaving(chunk)
-    outs = sorted(writes(chunk) & used & fn.local)
-    outside = targets(rest) if outside is None else outside
-    if kinds is None or labels(chunk) & outside or targets(chunk) - labels(chunk):
-        return None
-    if fn.status and not outs and _returns(kinds) and ends_in_jump(chunk, fn.noreturn):
-        return _passed(xname, chunk, rest, fn)
-    kinds -= same
-    if "return" in kinds and not fn.void:
-        return None
-    if (kinds and outs) or len(outs) > 1:
-        return None
-    ret = outs[0] if outs else STATUS
-    codes = {kind: c for c, kind in enumerate(sorted(kinds, key=str), 1)}
-    if not kinds and not outs:
-        body, ret = _recode(chunk, dict.fromkeys(same), returning, at), None
-    else:
-        body = _recode(chunk, {**dict.fromkeys(same), **codes}, _ender(ret), at)
-        body = body if ends_in_jump(body) else [*body, _end(ret)]
-    taken = always(body, codes, fn.noreturn) if not outs else None
-    if taken is not None:
-        body, ret = voided(body), None
-    shared = names_in(body) & (names_in(rest) | set(fn.params)) & fn.local
-    inputs = sorted(shared & Graph(body, fn.noreturn).live_in(), key=order)
-    site, piece = call(xname, inputs), Piece(xname, inputs, body, ret)
-    if outs:
-        got, tmp = [c_ast.Assignment("=", c_ast.ID(ret), site)], None
-    elif taken is not None:
-        got, tmp = [site, _jump(taken)], None
-    elif not kinds:
-        got, tmp = [site], None
-    else:
-        got, tmp = _site(xname, site, codes)
-    return got, piece, tmp
-
-
-def _returns(kinds):
-    """Whether exit ``kinds`` are all returns."""
-    return all(isinstance(k, tuple) or k == "return" for k in kinds)
-
-
-def _passed(xname, chunk, rest, fn):
-    """The extraction of ``chunk`` of a function returning exit codes, every path of which
-    returns one: ``return xname(..);``, the piece returning the same codes."""
-    body = copy.deepcopy(chunk)
-    shared = names_in(body) & (names_in(rest) | set(fn.params)) & fn.local
-    inputs = sorted(shared & Graph(body, fn.noreturn).live_in(), key=order)
-    return [c_ast.Return(call(xname, inputs))], Piece(xname, inputs, body, STATUS), None
-
-
-def _extractions(name, items, fn):
-    """``(block, extraction, gain)`` of each nested block of ``items`` that can be extracted
-    (:func:`_extraction`), ``gain`` the cognitive complexity it saves, its call site counted."""
-    graph = Graph(items, fn.noreturn)
-    blocks = list(_blocks(items, 0, frozenset({"return"} if fn.void else ())))
-    seen, jumps = Counter(id(chunk) for chunk, _, _ in blocks), gotos(items)
-    for chunk, depth, same in blocks:
-        outside = set(jumps - gotos(chunk)) if seen[id(chunk)] == 1 else None
-        got = _extraction(name, chunk, apart(items, chunk, []), fn, same, graph, outside)
-        if got is not None:
-            yield chunk, got, cost(chunk, depth) - cost(got[1].items) - cost(got[0], depth)
-
-
-def _best(name, items, fn):
-    """``(block, extraction)`` of the nested block of ``items`` whose extraction saves the
-    most cognitive complexity, its call site counted, or None when none saves any."""
-    best, gain = None, 0
-    for chunk, got, g in _extractions(name, items, fn):
-        if g > gain:
-            best, gain = (chunk, got), g
-    return best
-
-
-def extracted(name, args, items, fn, ret=None):  # pylint: disable=too-many-locals
-    """``([Piece], status variables)`` of function ``name`` (parameters ``args``, returning
-    ``ret``) and the functions extracted from it: while above :data:`THRESHOLD` or
-    :data:`SIZE`, the block :func:`_best` picks becomes ``NAME_xK`` and its call; each in turn."""
-    out, temps, k = [], set(), 0
-    fn = fn._replace(void=ret is None, params=args, status=ret == STATUS)
-    while cost(items) > THRESHOLD or size(items) > SIZE:
-        k = next(j for j in count(k + 1) if f"{name}_x{j}" not in fn.taken)
-        best = _best(f"{name}_x{k}", items, fn)
-        if best is None:
-            break
-        chunk, (site, piece, tmp) = best
-        items = swap(items, chunk, site)
-        inner, more = extracted(
-            piece.name, piece.args, ending(piece.items, _ender(piece.ret)), fn, piece.ret
-        )
-        out += inner
-        temps |= more | ({tmp} - {None})
-    return [Piece(name, args, items, ret), *out], temps
-
-
-def _ender(ret):
-    """A maker of the jump ending a function returning ``ret``."""
-    return lambda: _end(ret)
-
-
 def _splice(items, f):
     """``items`` with each statement, nested ones included, replaced by the list ``f``
     gives for it."""
@@ -447,42 +190,6 @@ def calling(items, calls):
 def returning_at(items, label):
     """``items`` of a section, each goto to the ``label`` ending it a return."""
     return _splice(items, lambda st: [returning()] if is_goto(st, label) else [st])
-
-
-def _exits(items, i, jump):
-    """The rewrites of ``if`` statement ``i`` of ``items`` that leave by ``jump()`` first."""
-    st, last = items[i], i == len(items) - 1
-    then, els = block(st.iftrue), block(st.iffalse)
-    if last:
-        pairs = [(els, then, True), (then, els, False)]
-    elif not els and ends_in_jump(then):
-        pairs = [(items[i + 1 :], then, True)]
-    else:
-        return []
-    out = []
-    for first, rest, flip in pairs:
-        first = first if ends_in_jump(first) else [*first, jump()]
-        out.append(([*items[:i], iff(negate(st.cond) if flip else st.cond, first)], rest))
-    return out
-
-
-def ending(items, jump, depth=0):
-    """``items`` ending a function or loop body at nesting ``depth`` (``jump()`` its
-    ``return`` or ``continue``), each ``if`` ending this level either way leaving first by
-    one arm and the other after it, wherever that lowers the cost (:func:`cost`) once the
-    statements moved up end the level in turn; each rewrite lowers it, so they end."""
-
-    def once(items):
-        low, best = cost(items, depth), None
-        for i in range(len(items) - 1, -1, -1):
-            for head, rest in _exits(items, i, jump) if isinstance(items[i], c_ast.If) else ():
-                got = [*head, *ending(rest, jump, depth)]
-                c = cost(got, depth)
-                if c < low:
-                    low, best = c, got
-        return best
-
-    return settled(once, items)
 
 
 def guarded(items):

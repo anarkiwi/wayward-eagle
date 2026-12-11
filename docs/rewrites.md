@@ -21,7 +21,7 @@ an `else if`, an `else` and a `goto` one. A function is
 | `tails` | a function returning nothing, from its last top-level label back, each label nothing after it jumps back before | a function of the statements to the next label (`SECTION_LABEL`), taking the variables live into it; each goto to it its call and a return |
 | `flattened` | an `if` whose `else` ends in a jump and whose `then` does not, where that costs less | tested the other way, the jumping arm first |
 | `ending` (`guarded`, loop bodies) | a function's or loop body's last `if`, or one whose arm leaves before the rest | one arm leaves first by `return` or `continue`, the other after it at the outer level, wherever that costs less once the moved statements end the level in turn |
-| `extracted` | a function above `THRESHOLD` (25, SonarQube's default for C) | while above it, the nested block whose extraction saves the most, its call site counted, becomes a function (`PIECE_xK`) taking the variables live into it that the rest of the function mentions: one leaving by one kind of exit (`return`, `break`, `continue`) returns whether it took it and its call is tested (`if (f(..)) return;`), or, when every path through it leaves by that exit (or ends in a call that never returns), returns nothing and its call is followed by the exit (`f(..); return;`), one leaving by several returns a code its call stores in `PIECE_xK_k` and tests per exit, and one setting one variable live wherever control goes on leaving it returns it (`v = f(..);`, taking `v` too when a path through it leaves `v` unset). A block a goto outside enters, that falls into the next case, that returns from a function returning a value, or that both leaves early and sets a variable live after it, stays. |
+| `extracted` | a function above `THRESHOLD` (25, SonarQube's default for C), or longer than `SIZE` statements (60: about one printed page, rule 4 of Holzmann's *Power of Ten*) | while above either, the nested block whose extraction saves the most, its call site counted, becomes a function (`PIECE_xK`) taking the variables live into it that the rest of the function mentions: one leaving by one kind of exit (`return`, `break`, `continue`) returns whether it took it and its call is tested (`if (f(..)) return;`), or, when every path through it leaves by that exit (or ends in a call that never returns), returns nothing and its call is followed by the exit (`f(..); return;`), one leaving by several returns a code its call stores in `PIECE_xK_k` and tests per exit, and one setting one variable live wherever control goes on leaving it returns it (`v = f(..);`, taking `v` too when a path through it leaves `v` unset). A block a goto outside enters, that falls into the next case, that returns from a function returning a value, or that both leaves early and sets a variable live after it, stays. | In a piece returning exit codes, a block every path of which returns is extracted to `return f(..);` returning the same codes, and a block returning constants on some paths takes each as an exit of its own (`if (f(..)) return c;`).
 
 3. finished: each piece refined again (without widening), then copies propagated,
    single-use temporaries folded, dead stores and unreached statements dropped, trailing jumps trimmed, and parameters pruned
@@ -36,7 +36,7 @@ Every rewrite of step 2 lowers the cost, so each terminates.
 | Rewrite | Applies to | Result |
 |---|---|---|
 | `common` | the same statement (structurally) leading or ending every arm of an `if`/`else if`/`else` chain ending in `else`, or of a `switch` with a `default` (a `switch` arm's trailing `break` aside), the arms not all alike; never a label, an empty statement or a fall into the next case | leading: moved before it when the conditions store nothing, hold no comma and call nothing, the statement stores no variable they read, and, when they read more than the function's own variables (parameters and locals: a global, an array, a member, a dereference, a call), it stores only those and calls nothing; in a `switch`, not a `break` nor one holding a `break` of it. Ending: moved after it; in a `switch`, only when no arm leaves it by an inner `break` or falls into the next. A lone `if` left with an empty first arm tests the other way. |
-| `_jumped` | an `if` with no `else` whose then arm ends in a jump, the statements after it in its list taken as its other arm | the statements leading both (the jump never) moved before it, under `common`'s conditions for a leading statement |
+| `_jumped` | an `if` with no `else` whose then arm ends in a jump, the statements after it in its list taken as its other arm | the statements leading both (the jump never) moved before it, under `common`'s conditions for a leading statement | Neither it nor `common` moves a statement before the `if` where that puts it right after a statement it already follows elsewhere in the function (a repeated sequence).
 | `sequenced` | an infinite loop (`for (;;)`, `while (1)`) whose body is `A; if (c) { S; continue; } T`, with `T` always leaving the loop by `break` or `return`, no `continue` of it in `T`, no `break` of it in `A` or `S`, and no label or goto in the loop, where that costs less | `for (;;) { A; if (!c) break; S }` then `T`, each `break` of the loop ending `T` (or an arm of an `if` ending it) dropped; an `if` before `T`'s end with one arm ending in `break` and the other going on to statements that leave by `return`, tested for that other arm first, holding the rest |
 | `shaped` | a loop whose condition stores or holds a comma | `for (;;)` evaluating it in statements: a comma's operands in turn, `a && b` as `if (!a) break;` then `b`; for a `do` loop, at the end and only with no `continue` |
 | | an infinite loop whose body starts with `if (c) break;` | `while (!c)` (a `for` with an init or step keeps them and tests `!c`) |
@@ -167,6 +167,11 @@ reachability):
     cognitive complexity does not rise;
 
   repeated until none applies (one fold may open another, folding a chain into its end);
+- *stores into tail calls* (`wayward_eagle.c.argue`): `v = e;` right before a call nothing
+  runs after (a `return;` follows it, or it ends a function returning nothing) that takes the
+  local `v` alone as one argument and reads it nowhere else, the parameter being of `v`'s
+  type, is dropped and the call takes `e` there; neither `e` nor the other arguments may
+  have an effect or touch anything `volatile` (`e` may read `v`: the value it had);
 - *arithmetic shifts* (`wayward_eagle.c.shifts`): under an `if` whose condition reads one
   `uint8_t` variable `x` alone and holds exactly when its top bit is set (or exactly when it
   is clear), checked over all 256 values in both models, with `x` stored in neither arm and
@@ -261,6 +266,9 @@ reachability):
     nothing the `if` changes after it;
 
   each where the cognitive complexity, counted as printed (`else if`), does not rise;
+- *values returned from each arm* (`wayward_eagle.c.returns`): in a function returning a
+  value, a last `return v;` after an `if` every path through which stores `v` last returns
+  each stored value where it is stored;
 - *no else after a jump*: an `if` whose then arm ends in a jump or a call to a `noreturn`
   function loses its `else`, the arm's statements following the `if`, at every depth;
 - *labelled pieces cut again* (`wayward_eagle.c.recut`, unless `recut=False`): a piece

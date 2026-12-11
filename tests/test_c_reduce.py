@@ -5,6 +5,7 @@ from pycparser import c_ast
 from conftest import LOCAL, behaves, deep, own
 from wayward_eagle.c import listflow as flow, front, printer as render, stmt
 from wayward_eagle.c import query as q
+from wayward_eagle.c import extract as ex
 from wayward_eagle.c import reduce as r
 
 
@@ -115,7 +116,7 @@ def test_a_function_above_the_threshold_has_its_deepest_saving_block_extracted(c
     variables it reads that are used outside it; under it nothing moves."""
     items = cc.items("v1 = p; if (p) { " + deep(6, "w(v1);") + " }")
     got, temps = r.extracted("f", ["p"], items, r.Function(["p"], LOCAL | {"p"}, True))
-    assert stmt.cost(items) > r.THRESHOLD >= stmt.cost(got[0].items) and not temps
+    assert stmt.cost(items) > ex.THRESHOLD >= stmt.cost(got[0].items) and not temps
     assert sum(stmt.cost(x.items) for x in got) < stmt.cost(items)
     assert [(x.name, x.args, x.ret) for x in got[1:]] == [("f_x1", ["v1"], None)]
     assert "f_x1(v1);" in cc.text(got[0].items)
@@ -154,7 +155,7 @@ def test_a_block_setting_a_variable_used_after_returns_it(cc):
     assert "v1 = f_x1(v1);" in cc.text(got[0].items)
     every = cc.items("if (p) { v1 = q; x(); } w(v1);")
     chunk = stmt.children(every[0])[0]
-    site, piece, _ = r._extraction(  # pylint: disable=protected-access
+    site, piece, _ = ex._extraction(  # pylint: disable=protected-access
         "f_x1", chunk, stmt.swap(every, chunk, []), fn, frozenset(), flow.Graph(every)
     )
     assert cc.text(site) == "{ v1 = f_x1(); }" and piece.args == []
@@ -442,7 +443,7 @@ def test_an_else_after_a_call_that_never_returns_follows_its_if(cc, tmp_path):
 
 def extract(*args):
     """The reducer's extraction of a block (``reduce._extraction``)."""
-    return r._extraction(*args)  # pylint: disable=protected-access
+    return ex._extraction(*args)  # pylint: disable=protected-access
 
 
 def test_a_block_every_path_of_which_leaves_one_way_is_called_then_left(cc):
@@ -489,3 +490,49 @@ def test_an_argument_a_callee_never_reads_goes_and_its_dead_store_with_it(cc):
     assert got["e"].args == [] and got["g2"].args == []
     assert cc.text(got["g2"].items) == "{ h(k); v2 = h(0); p = 1; e(); }"
     assert cc.text(got["f"].items) == "{ g2(); }"
+
+
+def test_a_status_piece_extracts_blocks_that_leave_by_returning(cc):
+    """In a function returning exit codes, a block every path of which returns is returned
+    from its call; one returning a constant on some path takes it as an exit code."""
+    fn = r.Function([], set(LOCAL), False, status=True)
+    whole = cc.items("if (p) { if (q) { x(); return 1; } return 0; } y(); return 0;", "int f(void)")
+    arm = stmt.children(whole[0])[0]
+    site, piece, tmp = extract("f_x1", arm, stmt.apart(whole, arm, []), fn)
+    assert cc.text(site) == "{ return f_x1(); }" and piece.ret == "status" and tmp is None
+    assert cc.text(piece.items) == cc.text(arm)
+    some = cc.items("if (p) { if (q) { return 2; } x(); } y(); return 0;", "int f(void)")
+    arm = stmt.children(some[0])[0]
+    site, piece, _ = extract("f_x1", arm, stmt.apart(some, arm, []), fn)
+    assert cc.text(site) == "{ if (f_x1()) { return 2; } else { } }"
+    assert cc.text(piece.items) == "{ if (q) { return 1; } else { } x(); return 0; }"
+    plain = fn._replace(status=False)
+    assert extract("f_x1", arm, stmt.apart(some, arm, []), plain) is None
+
+
+def test_a_loop_body_cut_with_exit_codes_is_cut_again(tmp_path):
+    """A loop body leaving the function early is cut to a piece returning exit codes, whose
+    nested block leaving by return is cut in turn, also returning one; what runs is the same."""
+    body = " ".join(
+        [
+            f"if (p) {{ {deep(5, 'if (q) { x(); return; } y();')} }}",
+            f"if (k) {{ {deep(3, 'w(1);')} }}",
+            f"if (c5) {{ {deep(3, 'w(2);')} }}",
+        ]
+    )
+    src = f"void f(void) {{ for (int v1 = 0; v1 < 3; v1++) {{ w(v1); {body} z(); }} }}"
+    got = behaves(tmp_path, src)
+    assert "static int f_x1(int v1) {" in got and "static int f_x1_x1(void) {" in got
+    assert "if (f_x1_x1()) {" in got
+
+
+def test_a_long_function_is_cut_by_blocks_that_save_complexity(cc):
+    """Under the threshold, a function longer than ``SIZE`` statements has blocks that save
+    complexity extracted while it is; one with none to extract stays whole."""
+    block = "if (p) { if (q) { x(); y(); } }"
+    items = cc.items("w(1); " * ex.SIZE + block * 3)
+    assert stmt.cost(items) <= ex.THRESHOLD and stmt.size(items) > ex.SIZE
+    got, _ = r.extracted("f", [], items, r.Function([], set(), True))
+    assert len(got) == 4 and all(stmt.size(p.items) == 3 for p in got[1:])
+    flat = cc.items("w(1); " * (ex.SIZE + 5))
+    assert len(r.extracted("f", [], flat, r.Function([], set(), True))[0]) == 1

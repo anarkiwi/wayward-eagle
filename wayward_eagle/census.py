@@ -23,6 +23,7 @@ from tqdm import tqdm
 
 from . import c, legible
 from .legible import Site
+from .sequence import SEQUENCE, Chain, common_run, groups, tail_call
 from .c import query as q
 from .c.flow import DEVICES, EVERYTHING, MEMORY, NOTHING, REASONS, Flow, bare, footprint
 from .c.model import model as _model, promoted as _promoted, width as _width
@@ -61,21 +62,6 @@ AST = (
 )
 #: The locations a call reads and writes of a function declared ``const``, ``pure``.
 ATTRIBUTED = {"ConstAttr": (NOTHING, NOTHING), "PureAttr": (frozenset((MEMORY,)), NOTHING)}
-#: The fewest statements a repeated sequence holds.
-SEQUENCE = 2
-
-
-def _tail_call(sts):
-    """Whether ``sts`` is one call and a ``return;``: the call of code shared by its callers,
-    not a copy of it."""
-    return (
-        len(sts) == 2
-        and isinstance(sts[0], c_ast.FuncCall)
-        and isinstance(sts[1], c_ast.Return)
-        and sts[1].expr is None
-    )
-
-
 CLASSES = (COGNITIVE, *TIDY.values(), *AST)
 CONFIG = json.dumps({"Checks": ",".join(["-*", *TIDY])})
 LABELS = (c_ast.Case, c_ast.Default)
@@ -113,42 +99,6 @@ class Report(NamedTuple):
 def executable():
     """The pinned clang-tidy."""
     return pathlib.Path(clang_tidy.get_executable("clang-tidy"))
-
-
-class Chain(NamedTuple):
-    """A chain of ``case`` labels and the statement under the last, one statement to clang."""
-
-    labels: list
-    first: object
-
-
-def groups(items, unit):
-    """``items`` as clang's statements: each run of declarations one declaration statement
-    declares a ``DeclList``, and each chain of labels with its first statement a
-    :class:`Chain`, the statements after it items of their own."""
-    out, last, chained = [], None, False
-    for st in items:
-        info = unit.sema.get(st)
-        group = info.group if isinstance(st, c_ast.Decl) and info is not None else None
-        if group is not None and group == last:
-            out[-1].decls.append(st)
-            continue
-        last = group
-        if group is not None:
-            out.append(c_ast.DeclList([st]))
-            unit.sema[out[-1]] = info
-        elif isinstance(st, LABELS):
-            if chained:
-                out[-1].labels.append(st)
-            else:
-                out.append(Chain([st], None))
-            chained = not st.stmts
-            if st.stmts:
-                out[-1] = out[-1]._replace(first=st.stmts[0])
-                out += groups(st.stmts[1:], unit)
-        else:
-            out.append(st)
-    return out
 
 
 #: Functions whose one call is a condition's only effect without making it a site: reads of
@@ -367,7 +317,7 @@ class Unit:  # pylint: disable=too-many-instance-attributes
         """Names of the functions defined here returning an integer whose every ``return``
         returns an exit code: a constant, or the call of such a function (its codes passed
         on) whose arguments have no effect."""
-        out, changed = set(), True
+        out, size = set(), -1
 
         def code(r):
             if r is None or not self.integer(self.c.sema[r].converted):
@@ -376,13 +326,12 @@ class Unit:  # pylint: disable=too-many-instance-attributes
                 return not any(self.effects(a) for a in q.arguments(r))
             return self.constant(r)
 
-        while changed:
-            changed = False
+        while len(out) > size:
+            size = len(out)
             for f in self.functions:
                 rets = [n.expr for n in q.walk(f) if isinstance(n, c_ast.Return)]
-                if f.decl.name not in out and rets and all(map(code, rets)):
+                if rets and all(map(code, rets)):
                     out.add(f.decl.name)
-                    changed = True
         return out
 
     def status(self, name):
@@ -450,12 +399,19 @@ class Unit:  # pylint: disable=too-many-instance-attributes
 
     def _duplicates(self, f):  # pylint: disable=too-many-locals
         """Maximal sequences of at least ``SEQUENCE`` statements, equal but for the identity
-        of the declarations they name, repeated within function ``f``."""
+        of the declarations they name, repeated within function ``f``; the end of a function
+        returning nothing is the ``return;`` it does."""
         ids, lists, where = {}, [], {}
         for n in q.walk(f):
             if not isinstance(n, c_ast.Compound):
                 continue
             sts = groups(list(n.block_items or ()), self.c)
+            if (
+                n is f.body
+                and q.is_void(f.decl.type.type)
+                and not (sts and isinstance(sts[-1], q.JUMPS))
+            ):
+                sts.append(c_ast.Return(None))
             seq = [ids.setdefault(self._seq_key(s), len(ids)) for s in sts]
             for i, x in enumerate(seq):
                 where.setdefault(x, []).append((len(lists), i))
@@ -464,8 +420,8 @@ class Unit:  # pylint: disable=too-many-instance-attributes
         for spots in where.values():
             for j, (na, ia) in enumerate(spots):
                 for nb, ib in spots[j + 1 :]:
-                    size = _run(lists[na][1], ia, lists[nb][1], ib, na == nb)
-                    if size >= SEQUENCE and not _tail_call(lists[na][0][ia : ia + size]):
+                    size = common_run(lists[na][1], ia, lists[nb][1], ib, na == nb)
+                    if size >= SEQUENCE and not tail_call(lists[na][0][ia : ia + size]):
                         seq = tuple(lists[na][1][ia : ia + size])
                         found.setdefault(seq, set()).update(((na, ia), (nb, ib)))
         for seq, spots in found.items():
@@ -875,18 +831,6 @@ def _loop_parts(n):
     if isinstance(n, c_ast.For):
         return n.init, n.cond, n.next, n.stmt
     return None, n.cond, None, n.stmt
-
-
-def _run(a, ia, b, ib, one):
-    """The length of the common run of ``a`` from ``ia`` and ``b`` from ``ib`` (``one`` when
-    they are one list, the run ending before ``ib``), 0 when it extends back past either."""
-    if ia and ib and a[ia - 1] == b[ib - 1]:
-        return 0
-    end = min(len(a) - ia, len(b) - ib, ib - ia if one else len(b))
-    size = 0
-    while size < end and a[ia + size] == b[ib + size]:
-        size += 1
-    return size
 
 
 def _else_if(n, stack):

@@ -1,6 +1,6 @@
 """Statement lists read with their unchanged statements shared, and goto counts."""
 
-from wayward_eagle.c import reduce as r
+from wayward_eagle.c import extract as ex
 from wayward_eagle.c import stmt
 
 BODY = """
@@ -13,7 +13,7 @@ BODY = """
 
 
 def _blocks(items):
-    return [chunk for chunk, _, _ in r._blocks(items)]  # pylint: disable=protected-access
+    return [chunk for chunk, _, _ in ex._blocks(items)]  # pylint: disable=protected-access
 
 
 def test_apart_matches_swap(cc):
