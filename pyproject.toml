@@ -18,7 +18,7 @@ classifiers = [
 ]
 dependencies = [
     "clang-format==23.1.5",
-    "clang-tidy==23.1.4",
+    "clang-tidy==23.1.6",
     "orjson==3.13.0",
     "pycparser==3.12",
     "pyyaml==6.0.4",
