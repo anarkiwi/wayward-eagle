@@ -8,7 +8,7 @@ from pycparser import c_ast
 from . import query as q
 from .ints import COMPARE, MODELS, constant, truth, type_of
 from .refine import bound, literals
-from .stmt import block, braced, children, guarded, labels, rebuild, writes
+from .stmt import block, braced, guarded, labels, nested, writes
 
 
 def ranged(items, types):
@@ -72,8 +72,7 @@ def _arm(items, v, t, xs):
                 st = out[i] = c_ast.If(cond, st.iftrue, st.iffalse, st.coord)
         if v in writes([st]) or labels([st]):
             return out
-        if children(st):
-            out[i] = rebuild(st, [_arm(sub, v, t, xs) for sub in children(st)])
+        out[i] = nested(st, lambda sub: _arm(sub, v, t, xs))
     return out
 
 

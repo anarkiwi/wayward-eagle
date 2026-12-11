@@ -17,15 +17,21 @@ from .refine import infinite
 from .stmt import (
     block,
     braced,
-    children,
     ends_in_jump,
     iff,
     is_goto,
     labels,
+    mapped,
     negate,
+    nested,
     rebuild,
+    spliced,
     targets,
+    walk,
 )
+
+#: The statements a ``break`` nested in them stays within: loops and ``switch`` statements.
+_BREAKABLE = (*q.LOOPS, c_ast.Switch)
 
 
 class _Held(Exception):
@@ -47,10 +53,7 @@ class _Joiner:  # pylint: disable=too-few-public-methods
 
     def list(self, items, depth):
         """``items`` rewritten, nested lists first, at nesting ``depth``."""
-        items = [
-            rebuild(st, [self.list(sub, depth + 1) for sub in children(st)]) if children(st) else st
-            for st in items
-        ]
+        items = mapped(items, lambda sub: self.list(sub, depth + 1))
         k = 0
         while k < len(items):
             got = _exited(items, k, depth) if isinstance(items[k], q.LOOPS) else None
@@ -145,12 +148,12 @@ def _exited(items, k, depth):
         return None
     name = next(iter(names))
 
-    def swap(st):
+    def swap(_lst, _i, st):
         if st is breaks[0]:
             return copy.deepcopy(tail)
         return [c_ast.Break()] if is_goto(st, name) else [st]
 
-    new = items[:k] + [rebuild(loop, [_swapped(body, swap)]), c_ast.Goto(name)]
+    new = items[:k] + [rebuild(loop, [spliced(body, swap, _BREAKABLE)]), c_ast.Goto(name)]
     if _cost(new, depth) > _cost(items, depth):
         return None
     return new, name, sum(is_goto(e, name) for e in exits)
@@ -159,41 +162,19 @@ def _exited(items, k, depth):
 def _own(items):
     """The jumps of ``items`` leaving the loop around them: gotos and ``break``s not in a
     loop or ``switch`` nested in them."""
-    out = []
-    for st in items:
-        if isinstance(st, (c_ast.Break, c_ast.Goto)):
-            out.append(st)
-        elif not isinstance(st, (*q.LOOPS, c_ast.Switch)):
-            for sub in children(st):
-                out += _own(sub)
-    return out
+    return [st for st in walk(items, _BREAKABLE) if isinstance(st, (c_ast.Break, c_ast.Goto))]
 
 
 def _buried(items, name):
     """Whether a goto to ``name`` in ``items`` lies in a loop or ``switch`` nested in them."""
-    for st in items:
-        if isinstance(st, (*q.LOOPS, c_ast.Switch)):
-            if name in targets([st]):
-                return True
-        elif any(_buried(sub, name) for sub in children(st)):
-            return True
-    return False
+    return any(
+        isinstance(st, _BREAKABLE) and name in targets([st]) for st in walk(items, _BREAKABLE)
+    )
 
 
 def _loose(items):
     """Whether ``items`` hold a ``break`` or ``continue``."""
     return any(isinstance(n, (c_ast.Break, c_ast.Continue)) for n in q.walk(braced(items)))
-
-
-def _swapped(items, f):
-    """``items`` with each statement ``f`` maps (to a list) replaced, outside nested loops
-    and ``switch`` statements, nested lists first."""
-    out = []
-    for st in items:
-        if children(st) and not isinstance(st, (*q.LOOPS, c_ast.Switch)):
-            st = rebuild(st, [_swapped(sub, f) for sub in children(st)])
-        out += f(st)
-    return out
 
 
 def _tailed(st, name):
@@ -265,7 +246,7 @@ def _chained(items):
             then, els = _chained(block(st.iftrue)), _chained(block(st.iffalse))
             tail = els[0] if len(els) == 1 and isinstance(els[0], c_ast.If) else braced(els)
             st = c_ast.If(st.cond, braced(then), tail if els else None, st.coord)
-        elif children(st):
-            st = rebuild(st, [_chained(sub) for sub in children(st)])
+        else:
+            st = nested(st, _chained)
         out.append(st)
     return out

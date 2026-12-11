@@ -103,9 +103,16 @@ def _label(label, stmts):
     return c_ast.Default(stmts, label.coord)
 
 
+def nested(st, f):
+    """``st`` with each statement list nested in it replaced by ``f`` of it: a copy
+    (:func:`rebuild`) when it holds any, else ``st`` itself."""
+    subs = children(st)
+    return rebuild(st, [f(sub) for sub in subs]) if subs else st
+
+
 def mapped(items, f):
     """``items`` with each nested statement list replaced by ``f`` of it."""
-    return [rebuild(st, [f(sub) for sub in children(st)]) if children(st) else st for st in items]
+    return [nested(st, f) for st in items]
 
 
 def heads(st):
@@ -165,12 +172,20 @@ def own_writes(st):
     return _facts(st)[1]
 
 
-def walk(items):
-    """Every statement of ``items``, nested ones included, in order."""
-    for st in items:
-        yield st
-        for sub in children(st):
-            yield from walk(sub)
+def positions(items, skip=()):
+    """``(list, index, statement)`` of every statement of ``items`` in order, nested ones
+    included but those in a statement of a type of ``skip``."""
+    for i, st in enumerate(items):
+        yield items, i, st
+        if not isinstance(st, skip):
+            for sub in children(st):
+                yield from positions(sub, skip)
+
+
+def walk(items, skip=()):
+    """Every statement of ``items`` in order, nested ones included but those in a statement
+    of a type of ``skip``."""
+    return (st for _, _, st in positions(items, skip))
 
 
 def names_in(items):
@@ -226,10 +241,11 @@ def order(name):
 def assigned_first(items, v, stops=None):
     """Whether every read of ``v`` in ``items`` follows an assignment on every path, a path
     ending at a statement ``stops`` holds (a call that never returns)."""
-    return _da(items, v, False, stops or _never)[1]
+    return _da(items, v, False, stops or never)[1]
 
 
-def _never(_st):
+def never(_st):
+    """No statement is a call that never returns."""
     return False
 
 
@@ -290,7 +306,7 @@ def _da(  # pylint: disable=too-many-return-statements,too-many-branches,too-man
     return done, True
 
 
-def ends_in_jump(items, stops=_never):
+def ends_in_jump(items, stops=never):
     """Whether control never falls off the end of ``items`` (a statement ``stops`` holds, such
     as a call that never returns, ends them)."""
     if not items:
@@ -306,12 +322,7 @@ def ends_in_jump(items, stops=_never):
 
 def _breaks(items):
     """Whether ``items`` break out of their loop."""
-    for st in items:
-        if isinstance(st, c_ast.Break):
-            return True
-        if isinstance(st, (c_ast.If, c_ast.Switch)) and any(_breaks(b) for b in children(st)):
-            return True
-    return False
+    return any(isinstance(st, c_ast.Break) for st in walk(items, LOOPS))
 
 
 def cost(items, depth=0):
@@ -385,7 +396,7 @@ def iff(cond, then, els=()):
     return c_ast.If(cond, braced(list(then)), braced(list(els)))
 
 
-def unelsed(items, stops=_never):
+def unelsed(items, stops=never):
     """``items`` with the ``else`` of each ``if`` whose then arm ends in a jump (or a statement
     ``stops`` holds) dropped, its statements following the ``if`` in the same list, at every
     depth."""
@@ -443,13 +454,13 @@ def pure(e):
 
 def dropped(items, spots):
     """``items`` without the statements at ``spots`` (``{(id(list), index)}``)."""
-    out = []
-    for i, st in enumerate(items):
-        if (id(items), i) not in spots:
-            out.append(
-                rebuild(st, [dropped(s, spots) for s in children(st)]) if children(st) else st
-            )
-    return out
+    return put(items, dict.fromkeys(spots, []))
+
+
+def put(items, new):
+    """``items`` with the statement at each position ``(id(list), index)`` of ``new``
+    replaced by the statement list ``new`` maps it to."""
+    return spliced(items, lambda lst, i, st: new.get((id(lst), i), [st]))
 
 
 def reheaded(st, exprs):
@@ -478,13 +489,14 @@ def rehead(st, exprs):
     return reheaded(st, exprs) if any(a is not b for a, b in zip(exprs, heads(st))) else st
 
 
-def spliced(items, f):
+def spliced(items, f, skip=()):
     """``items`` with each statement ``st`` at ``(list, index)``, its nested lists spliced
-    first, replaced by the list ``f(list, index, st)`` gives."""
+    first (but those of a statement of a type of ``skip``), replaced by the list
+    ``f(list, index, st)`` gives."""
     out = []
     for i, st in enumerate(items):
-        if children(st):
-            st = rebuild(st, [spliced(sub, f) for sub in children(st)])
+        if not isinstance(st, skip):
+            st = nested(st, lambda sub: spliced(sub, f, skip))
         out += f(items, i, st)
     return out
 
@@ -552,7 +564,7 @@ def guarded(items, f):
         if isinstance(st, c_ast.If):
             els = None if st.iffalse is None else braced(go(block(st.iffalse)))
             return c_ast.If(st.cond, braced(go(block(st.iftrue))), els, st.coord)
-        return rebuild(st, [go(sub) for sub in children(st)]) if children(st) else st
+        return nested(st, go)
 
     return go(items)
 
@@ -560,14 +572,12 @@ def guarded(items, f):
 def _reached_returns(items, stops):
     """The ``return`` statements of ``items`` at every depth but those right after a
     statement ``stops`` holds (a call that never returns)."""
-    for i, st in enumerate(items):
-        if isinstance(st, c_ast.Return) and not (i and stops(items[i - 1])):
+    for lst, i, st in positions(items):
+        if isinstance(st, c_ast.Return) and not (i and stops(lst[i - 1])):
             yield st
-        for sub in children(st):
-            yield from _reached_returns(sub, stops)
 
 
-def always(body, codes, stops=_never):
+def always(body, codes, stops=never):
     """The kind of exit of ``codes`` (``{kind: code}``) that every path through the recoded
     function ``body`` leaves by, each reached ``return`` of it (not one after a statement
     ``stops`` holds) giving that one code; else None."""

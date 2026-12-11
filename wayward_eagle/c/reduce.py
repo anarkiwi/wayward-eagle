@@ -42,10 +42,13 @@ from .stmt import (
     iff,
     is_fallthrough,
     is_goto,
+    is_jump,
     is_site,
     labels,
     names_in,
     negate,
+    nested,
+    never,
     order,
     own,
     rebuild,
@@ -62,11 +65,6 @@ from .stmt import (
 THRESHOLD = 25
 #: What a function returning an exit code returns (:class:`Piece`).
 STATUS = "status"
-
-
-def never(_st):
-    """No statement is a call that never returns."""
-    return False
 
 
 class Function(NamedTuple):
@@ -210,10 +208,6 @@ class At(NamedTuple):
         )
 
 
-def _is_jump(st):
-    return isinstance(st, q.JUMPS) or is_fallthrough(st)
-
-
 def _kind(st, k, items, at):
     """The kind of exit jump ``st`` (statement ``k`` of ``items``) takes out of the block,
     ``"stay"`` for none, None for a fall into the next case, which no extraction carries."""
@@ -231,7 +225,7 @@ def _kinds(items, at):
     ``break``, ``continue``), or None when it may fall into the next case."""
     out = set()
     for k, st in enumerate(items):
-        if _is_jump(st):
+        if is_jump(st):
             got = {_kind(st, k, items, at)}
         else:
             got = set()
@@ -251,14 +245,14 @@ def _recode(items, codes, end, at):
     None), and each other return (one after a call that never returns) ``end()``."""
     out = []
     for k, st in enumerate(items):
-        if _is_jump(st):
+        if is_jump(st):
             kind = _kind(st, k, items, at)
             if kind in codes:
                 st = end() if codes[kind] is None else returning(codes[kind])
             elif isinstance(st, c_ast.Return):
                 st = end()
-        elif children(st):
-            st = rebuild(st, [_recode(sub, codes, end, at.into(st)) for sub in children(st)])
+        else:
+            st = nested(st, lambda sub, inner=at.into(st): _recode(sub, codes, end, inner))
         out.append(st)
     return out
 
@@ -469,7 +463,7 @@ def flattened(items, depth=0):
             body = ending(flattened(block(st.stmt), depth + 1), c_ast.Continue, depth + 1)
             st = rebuild(st, [body])
         elif isinstance(st, c_ast.Switch):
-            st = rebuild(st, [flattened(b, depth + 1) for b in children(st)])
+            st = nested(st, lambda b: flattened(b, depth + 1))
         out.append(st)
     return out
 

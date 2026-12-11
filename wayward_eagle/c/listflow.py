@@ -18,15 +18,13 @@ from .stmt import (
     dropped,
     heads,
     is_fallthrough,
+    never,
     PURE,
+    positions,
+    put,
     rehead,
     remap,
-    spliced,
 )
-
-
-def _never(_st):
-    return False
 
 
 def killed(e):
@@ -116,7 +114,7 @@ class Graph:  # pylint: disable=too-many-instance-attributes
     ``(id(list), index)``; ``span`` the range of each list's nodes by ``id(list)``."""
 
     def __init__(self, items, stops=None):
-        self.stops = stops or _never
+        self.stops = stops or never
         self.bits, self.succ, self.expr = {}, [], []
         self.use, self.kill, self.store, self.gen = [], [], [], []
         self.heads, self.span, self.after, self.at, self.labels = {}, {}, {}, {}, {}
@@ -292,19 +290,11 @@ class Graph:  # pylint: disable=too-many-instance-attributes
         return ins
 
 
-def _positions(items):
-    """``(list, index, statement)`` of every statement of ``items``, nested ones included."""
-    for i, st in enumerate(items):
-        yield items, i, st
-        for sub in children(st):
-            yield from _positions(sub)
-
-
 def reachable(items, stops=None):
     """``items`` without the statements control never reaches."""
     graph = Graph(items, stops)
     seen = graph.reachable()
-    gone = {(id(lst), i) for lst, i, _ in _positions(items) if graph.at[(id(lst), i)] not in seen}
+    gone = {(id(lst), i) for lst, i, _ in positions(items) if graph.at[(id(lst), i)] not in seen}
     return dropped(items, gone)
 
 
@@ -314,7 +304,7 @@ def unstored(items, local, stops=None, outer=None):
     file-scope declarators) declares, none ``volatile``; ``e;`` when it calls or stores."""
     while True:
         graph, new = Graph(items, stops), {}
-        for lst, i, st in _positions(items):
+        for lst, i, st in positions(items):
             if assigned(st) in local and st.lvalue.name not in graph.live_out(
                 graph.at[(id(lst), i)]
             ):
@@ -324,7 +314,7 @@ def unstored(items, local, stops=None, outer=None):
                     new[(id(lst), i)] = [st.rvalue]
         if not new:
             return items
-        items = spliced(items, lambda lst, i, st, new=new: new.get((id(lst), i), [st]))
+        items = put(items, new)
 
 
 def _reads_only(e, outer):

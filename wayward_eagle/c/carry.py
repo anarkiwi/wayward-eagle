@@ -13,7 +13,7 @@ from .fold import Folder, Site, Types, alike, ancestors, converted, facts, occur
 from .fold import settled, valued
 from .ints import MODELS, type_of
 from .listflow import Graph, reached
-from .stmt import assigned, braced, children, heads, rehead, remap, spliced, walk
+from .stmt import assigned, braced, heads, positions, put, rehead, remap, walk
 
 OVER = "0xFF"
 
@@ -70,13 +70,6 @@ def _literal(e):
     return None
 
 
-def _positions(items):
-    for i, st in enumerate(items):
-        yield (id(items), i), st
-        for sub in children(st):
-            yield from _positions(sub)
-
-
 class Carrier:  # pylint: disable=too-few-public-methods
     """The carry rewrites of a statement list over ``types`` (``{name: type tree}``, updated
     for the variables it widens), widening only ``eligible``; ``ret``, ``outer`` and ``stops``
@@ -117,9 +110,9 @@ class Carrier:  # pylint: disable=too-few-public-methods
         stores = [n for n, m in enumerate(graph.store) if m & bit]
         if len(stores) != 1 or graph.live()[graph.entry] & bit:
             return None
-        for spot, st in _positions(items):
-            if graph.heads.get(spot) == stores and assigned(st) == v:
-                return stores[0], spot, st
+        for lst, i, st in positions(items):
+            if graph.heads.get((id(lst), i)) == stores and assigned(st) == v:
+                return stores[0], (id(lst), i), st
         return None
 
     @staticmethod
@@ -270,7 +263,7 @@ class Carrier:  # pylint: disable=too-few-public-methods
         rv = q.replaced(use.rvalue, lambda n: copy.deepcopy(value) if n is read else None)
         new = {dt[1]: [], dx[1]: [c_ast.Assignment("=", use.lvalue, rv, use.coord)]}
         self.widened.discard(t)
-        return spliced(items, lambda lst, i, st: new.get((id(lst), i), [st]))
+        return put(items, new)
 
     def _shifted(self, graph, items):
         """Each ``(uint16_t)(((uint16_t)H << 8 | L) + ((uint16_t)T << 8 | C)) >> 8`` of
