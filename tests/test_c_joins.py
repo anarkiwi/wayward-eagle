@@ -4,7 +4,7 @@ stays, and the reduced functions behaving as the originals."""
 import pytest
 
 from conftest import behaves, own
-from wayward_eagle.c import joins, retarget
+from wayward_eagle.c import finish, joins, retarget
 from wayward_eagle.c.recut import measures, recut
 from wayward_eagle.c import reduce as r
 
@@ -181,3 +181,15 @@ def test_a_goto_past_a_copy_that_holds_takes_the_copy(cc, tmp_path):
     ):
         items = cc.items(kept, head + "void f(void)")
         assert retarget.retargeted(items, types, outer) == items, kept
+
+
+def test_temporaries_a_moved_goto_leaves_single_use_are_folded(cc):
+    """Once the gotos to a label go, a copy they skipped and the store before them hold one
+    value each, read once: both fold into their reads."""
+    unit = cc.unit("void f(void) { int v1; v1 = 0; }")
+    outer, types = r.declarators(unit), {"v1": unit.functions[-1].body.block_items[0].type}
+    items = cc.items(
+        "if (p) { v1 = q + 1; k = v1; if (q) goto L1; w(1); } v1 = k; L1:; w(v1); x();"
+    )
+    got = finish.finished(items, True, types, None, (None, outer))
+    assert cc.same(got, "if (p) { k = q + 1; if (!q) { w(1); } } w(k); x();")

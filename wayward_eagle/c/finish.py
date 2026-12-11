@@ -32,7 +32,8 @@ def finished(items, void, types, stops=None, typed=(None, None)):
     (:func:`~wayward_eagle.c.cases.cased`), dead stores and unreached statements dropped,
     trailing jumps trimmed, gotos retargeted past copies that already hold
     (:func:`~wayward_eagle.c.retarget.retargeted`), forward gotos left sunk
-    (:func:`~wayward_eagle.c.sink.sunk`), a value stored in every arm returned from each
+    (:func:`~wayward_eagle.c.sink.sunk`), copies, temporaries and dead stores again over the
+    paths those leave, a value stored in every arm returned from each
     (:func:`~wayward_eagle.c.returns.returned`) and the ``else`` after a then arm that ends in a
     jump or a ``stops`` call dropped."""
     local = set(types)
@@ -43,7 +44,8 @@ def finished(items, void, types, stops=None, typed=(None, None)):
     items = argued(items, void, types, typed[1])
     items = cased(undone(ranged(split(items), types), types, typed[1]))
     items = trimmed(unstored(items, local, stops, typed[1]), void)
-    items = retargeted(items, types, typed[1], stops)
-    items = rejoined(sunk(items), local, typed[1])
+    items = rejoined(sunk(retargeted(items, types, typed[1], stops)), local, typed[1])
+    items = folded(propagated(items, types, stops), types, *typed, stops)
+    items = trimmed(unstored(items, local, stops, typed[1]), void)
     items = returned(items) if not void else items
     return unelsed(items, stops or (lambda _st: False))
