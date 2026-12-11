@@ -46,6 +46,7 @@ from .stmt import (
     labels,
     names_in,
     negate,
+    nested,
     order,
     own,
     rebuild,
@@ -257,8 +258,8 @@ def _recode(items, codes, end, at):
                 st = end() if codes[kind] is None else returning(codes[kind])
             elif isinstance(st, c_ast.Return):
                 st = end()
-        elif children(st):
-            st = rebuild(st, [_recode(sub, codes, end, at.into(st)) for sub in children(st)])
+        else:
+            st = nested(st, lambda sub, inner=at.into(st): _recode(sub, codes, end, inner))
         out.append(st)
     return out
 
@@ -469,7 +470,7 @@ def flattened(items, depth=0):
             body = ending(flattened(block(st.stmt), depth + 1), c_ast.Continue, depth + 1)
             st = rebuild(st, [body])
         elif isinstance(st, c_ast.Switch):
-            st = rebuild(st, [flattened(b, depth + 1) for b in children(st)])
+            st = nested(st, lambda b: flattened(b, depth + 1))
         out.append(st)
     return out
 

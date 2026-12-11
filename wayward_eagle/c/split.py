@@ -6,19 +6,14 @@ from __future__ import annotations
 
 from pycparser import c_ast
 
-from .stmt import block, braced, children, negate, rebuild
+from .stmt import block, braced, negate, spliced
 
 
 def split(items):
     """``items`` with each ``if`` with no ``else`` whose condition is ``A && (S, B)`` (or
     ``!(A || (S, B))``, ``A && !(S, B)``: :func:`parts`) as ``if (A) { S; if (B) T }``, at
     every depth."""
-    out = []
-    for st in items:
-        if children(st):
-            st = rebuild(st, [split(sub) for sub in children(st)])
-        out += _split(st)
-    return out
+    return spliced(items, lambda _lst, _i, st: _split(st))
 
 
 def _split(st):
