@@ -241,10 +241,11 @@ def order(name):
 def assigned_first(items, v, stops=None):
     """Whether every read of ``v`` in ``items`` follows an assignment on every path, a path
     ending at a statement ``stops`` holds (a call that never returns)."""
-    return _da(items, v, False, stops or _never)[1]
+    return _da(items, v, False, stops or never)[1]
 
 
-def _never(_st):
+def never(_st):
+    """No statement is a call that never returns."""
     return False
 
 
@@ -305,7 +306,7 @@ def _da(  # pylint: disable=too-many-return-statements,too-many-branches,too-man
     return done, True
 
 
-def ends_in_jump(items, stops=_never):
+def ends_in_jump(items, stops=never):
     """Whether control never falls off the end of ``items`` (a statement ``stops`` holds, such
     as a call that never returns, ends them)."""
     if not items:
@@ -395,7 +396,7 @@ def iff(cond, then, els=()):
     return c_ast.If(cond, braced(list(then)), braced(list(els)))
 
 
-def unelsed(items, stops=_never):
+def unelsed(items, stops=never):
     """``items`` with the ``else`` of each ``if`` whose then arm ends in a jump (or a statement
     ``stops`` holds) dropped, its statements following the ``if`` in the same list, at every
     depth."""
@@ -571,14 +572,12 @@ def guarded(items, f):
 def _reached_returns(items, stops):
     """The ``return`` statements of ``items`` at every depth but those right after a
     statement ``stops`` holds (a call that never returns)."""
-    for i, st in enumerate(items):
-        if isinstance(st, c_ast.Return) and not (i and stops(items[i - 1])):
+    for lst, i, st in positions(items):
+        if isinstance(st, c_ast.Return) and not (i and stops(lst[i - 1])):
             yield st
-        for sub in children(st):
-            yield from _reached_returns(sub, stops)
 
 
-def always(body, codes, stops=_never):
+def always(body, codes, stops=never):
     """The kind of exit of ``codes`` (``{kind: code}``) that every path through the recoded
     function ``body`` leaves by, each reached ``return`` of it (not one after a statement
     ``stops`` holds) giving that one code; else None."""

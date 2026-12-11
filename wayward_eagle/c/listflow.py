@@ -18,16 +18,13 @@ from .stmt import (
     dropped,
     heads,
     is_fallthrough,
+    never,
     PURE,
     positions,
     put,
     rehead,
     remap,
 )
-
-
-def _never(_st):
-    return False
 
 
 def killed(e):
@@ -117,7 +114,7 @@ class Graph:  # pylint: disable=too-many-instance-attributes
     ``(id(list), index)``; ``span`` the range of each list's nodes by ``id(list)``."""
 
     def __init__(self, items, stops=None):
-        self.stops = stops or _never
+        self.stops = stops or never
         self.bits, self.succ, self.expr = {}, [], []
         self.use, self.kill, self.store, self.gen = [], [], [], []
         self.heads, self.span, self.after, self.at, self.labels = {}, {}, {}, {}, {}
