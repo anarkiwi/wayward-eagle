@@ -23,6 +23,7 @@ from .stmt import (
     is_goto,
     labels,
     negate,
+    printed_else,
     rebuild,
     targets,
 )
@@ -263,8 +264,8 @@ def _chained(items):
     for st in items:
         if isinstance(st, c_ast.If):
             then, els = _chained(block(st.iftrue)), _chained(block(st.iffalse))
-            tail = els[0] if len(els) == 1 and isinstance(els[0], c_ast.If) else braced(els)
-            st = c_ast.If(st.cond, braced(then), tail if els else None, st.coord)
+            st = c_ast.If(st.cond, braced(then), braced(els), st.coord)
+            st.iffalse = printed_else(st)
         elif children(st):
             st = rebuild(st, [_chained(sub) for sub in children(st)])
         out.append(st)

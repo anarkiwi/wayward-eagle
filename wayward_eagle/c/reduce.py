@@ -49,6 +49,7 @@ from .stmt import (
     negate,
     order,
     own,
+    printed_else,
     rebuild,
     returning,
     settled,
@@ -644,12 +645,7 @@ def _clean(items):
         if not children(st):
             return [st]
         if isinstance(st, c_ast.If):
-            els = block(st.iffalse)
-            st.iffalse = (
-                None
-                if not els
-                else els[0] if len(els) == 1 and isinstance(els[0], c_ast.If) else st.iffalse
-            )
+            st.iffalse = printed_else(st)
         if isinstance(st, c_ast.Switch):
             for _, sub in arms(st)[:-1]:
                 if not ends_in_jump(sub):

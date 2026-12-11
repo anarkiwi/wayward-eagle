@@ -20,6 +20,7 @@ from .stmt import (
     children,
     cost,
     dropped,
+    else_chain,
     ends_in_jump,
     iff,
     is_fallthrough,
@@ -277,14 +278,8 @@ def _chain(st):
     if isinstance(st, c_ast.Switch):
         dflt = any(isinstance(x, c_ast.Default) for x in block(st.stmt))
         return (None, [list(b) for _, b in arms(st)]) if dflt else None
-    ifs = []
-    while True:
-        ifs.append(st)
-        els = block(st.iffalse)
-        if len(els) == 1 and isinstance(els[0], c_ast.If):
-            st = els[0]
-            continue
-        return (ifs, [list(block(x.iftrue)) for x in ifs] + [list(els)]) if els else None
+    ifs, els = else_chain(st)
+    return (ifs, [list(block(x.iftrue)) for x in ifs] + [list(els)]) if els else None
 
 
 def _unchain(st, ifs, lists):
