@@ -10,21 +10,20 @@ from pycparser import c_ast
 
 from . import query as q
 from .ints import MODELS, constant, type_of, value
-from .listflow import Graph
 from .refine import (
     INT,
     Count,
     _comma,
     _init,
-    _loops,
     _widens,
+    each_loop,
     exposed,
     narrowed,
     plain,
     step_of,
     widened,
 )
-from .stmt import apart, block, braced, exprs_replaced, names_in, negate, swap, writes
+from .stmt import apart, block, braced, exprs_replaced, names_in, negate, writes
 
 
 class _Counter(NamedTuple):
@@ -42,19 +41,12 @@ def lockstepped(items, types, stops=None, widen=None, shown=frozenset()):
     ``widen`` (names that must keep their type), a counter it lacks may be
     :func:`~.refine.narrowed` (``shown`` those taken as :func:`~.refine.exposed`) or else
     become ``int``."""
-    failed = set()
-    while True:
-        graph = Graph(items, stops)
-        for lst, i, st in _loops(items):
-            if id(st) not in failed:
-                wide = None if widen is None else _alone(items, lst, i, widen)
-                got = _folded(graph, lst, i, types, (wide, shown))
-                if got is not None:
-                    items = swap(items, lst, got)
-                    break
-                failed.add(id(st))
-        else:
-            return items
+
+    def fold(items, graph, lst, i):
+        wide = None if widen is None else _alone(items, lst, i, widen)
+        return _folded(graph, lst, i, types, (wide, shown))
+
+    return each_loop(items, stops, fold)
 
 
 def _alone(items, lst, i, keep):
