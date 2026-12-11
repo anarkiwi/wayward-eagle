@@ -37,6 +37,7 @@ from .stmt import (
     children,
     cost,
     ends_in_jump,
+    first_of,
     fresh,
     gotos,
     iff,
@@ -51,8 +52,10 @@ from .stmt import (
     never,
     order,
     own,
+    printed_else,
     rebuild,
     returning,
+    settled,
     spliced,
     swap,
     unelsed,
@@ -426,7 +429,8 @@ def ending(items, jump, depth=0):
     ``return`` or ``continue``), each ``if`` ending this level either way leaving first by
     one arm and the other after it, wherever that lowers the cost (:func:`cost`) once the
     statements moved up end the level in turn; each rewrite lowers it, so they end."""
-    while True:
+
+    def once(items):
         low, best = cost(items, depth), None
         for i in range(len(items) - 1, -1, -1):
             for head, rest in _exits(items, i, jump) if isinstance(items[i], c_ast.If) else ():
@@ -434,9 +438,9 @@ def ending(items, jump, depth=0):
                 c = cost(got, depth)
                 if c < low:
                     low, best = c, got
-        if best is None:
-            return items
-        items = best
+        return best
+
+    return settled(once, items)
 
 
 def guarded(items):
@@ -635,12 +639,7 @@ def _clean(items):
         if not children(st):
             return [st]
         if isinstance(st, c_ast.If):
-            els = block(st.iffalse)
-            st.iffalse = (
-                None
-                if not els
-                else els[0] if len(els) == 1 and isinstance(els[0], c_ast.If) else st.iffalse
-            )
+            st.iffalse = printed_else(st)
         if isinstance(st, c_ast.Switch):
             for _, sub in arms(st)[:-1]:
                 if not ends_in_jump(sub):
@@ -883,15 +882,12 @@ def joined(pieces, fn):
     """``pieces`` with each status piece returning only "go on" (0) or "return" (1), tested
     by one site its caller (returning nothing) reaches through ``if`` arms, calling the code
     at the join instead (:func:`_join`), until none is left so."""
-    pieces = list(pieces)
-    while True:
-        for k, x in enumerate(pieces):
-            got = _join(pieces, k, fn) if x.ret == STATUS and fn.void else None
-            if got is not None:
-                pieces = got
-                break
-        else:
-            return pieces
+
+    def once(pieces):
+        status = [k for k, x in enumerate(pieces) if x.ret == STATUS]
+        return first_of(lambda k: _join(pieces, k, fn), status)
+
+    return settled(once, list(pieces)) if fn.void else list(pieces)
 
 
 def _rejoined(items, join):

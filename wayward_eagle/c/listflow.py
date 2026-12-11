@@ -24,6 +24,7 @@ from .stmt import (
     put,
     rehead,
     remap,
+    settled,
 )
 
 
@@ -302,7 +303,8 @@ def unstored(items, local, stops=None, outer=None):
     """``items`` without each store ``v = e;`` to a variable of ``local`` dead after it: gone
     when ``e`` is computed from variables, constants and elements of arrays ``outer`` (the
     file-scope declarators) declares, none ``volatile``; ``e;`` when it calls or stores."""
-    while True:
+
+    def once(items):
         graph, new = Graph(items, stops), {}
         for lst, i, st in positions(items):
             if assigned(st) in local and st.lvalue.name not in graph.live_out(
@@ -312,9 +314,9 @@ def unstored(items, local, stops=None, outer=None):
                     new[(id(lst), i)] = []
                 elif q.calls(st.rvalue) or q.writes(st.rvalue):
                     new[(id(lst), i)] = [st.rvalue]
-        if not new:
-            return items
-        items = put(items, new)
+        return put(items, new) if new else None
+
+    return settled(once, items)
 
 
 def _reads_only(e, outer):

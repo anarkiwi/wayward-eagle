@@ -20,6 +20,7 @@ from .stmt import (
     children,
     cost,
     dropped,
+    else_chain,
     ends_in_jump,
     iff,
     is_fallthrough,
@@ -31,6 +32,7 @@ from .stmt import (
     positions,
     pure,
     rebuild,
+    settled,
     swap,
     targets,
     walk,
@@ -265,14 +267,8 @@ def _chain(st):
     if isinstance(st, c_ast.Switch):
         dflt = any(isinstance(x, c_ast.Default) for x in block(st.stmt))
         return (None, [list(b) for _, b in arms(st)]) if dflt else None
-    ifs = []
-    while True:
-        ifs.append(st)
-        els = block(st.iffalse)
-        if len(els) == 1 and isinstance(els[0], c_ast.If):
-            st = els[0]
-            continue
-        return (ifs, [list(block(x.iftrue)) for x in ifs] + [list(els)]) if els else None
+    ifs, els = else_chain(st)
+    return (ifs, [list(block(x.iftrue)) for x in ifs] + [list(els)]) if els else None
 
 
 def _unchain(st, ifs, lists):
@@ -404,6 +400,25 @@ def refined(items, own):
 def _loops(items):
     """``(list, index, loop)`` of every loop in ``items``."""
     return ((lst, i, st) for lst, i, st in positions(items) if isinstance(st, q.LOOPS))
+
+
+def each_loop(items, stops, rewrite):
+    """``items`` with each loop rewritten by ``rewrite(items, graph, list, index)`` (the list
+    holding it rewritten, or None; ``graph`` the :class:`~.listflow.Graph` of ``items``,
+    ``stops`` noreturn calls) until it rewrites none; a loop it leaves is not tried again."""
+    failed = {}
+
+    def once(items):
+        graph = Graph(items, stops)
+        for lst, i, st in _loops(items):
+            if id(st) not in failed:
+                got = rewrite(items, graph, lst, i)
+                if got is not None:
+                    return swap(items, lst, got)
+                failed[id(st)] = st
+        return None
+
+    return settled(once, items)
 
 
 def _steps(exprs):
@@ -592,7 +607,7 @@ def _candidates(vals):
 
 def bound(op, k, consts, rank=0, like=None):
     """The sort key of comparison ``op`` against ``k`` read as a bound, least most readable:
-    ``k`` one of ``consts`` (the literals written), ``op`` the operator ``like`` it replaces,
+    ``k`` one of ``consts`` (the literals written), ``op`` the operator ``like`` written,
     an ordered comparison over ``!=``, ``k`` not negative, of ``rank`` 0 (the variable
     itself), strict."""
     return (k not in consts, op != like, op == "!=", k < 0, rank > 0, len(op) > 1)
@@ -621,18 +636,7 @@ class Rotation:
 
     def __call__(self, items):
         """``items`` with every loop that rotates rotated."""
-        failed = {}
-        while True:
-            graph = Graph(items, self.stops)
-            for lst, i, st in _loops(items):
-                if id(st) not in failed:
-                    got = self.rotated(items, graph, lst, i)
-                    if got is not None:
-                        items = swap(items, lst, got)
-                        break
-                    failed[id(st)] = st
-            else:
-                return items
+        return each_loop(items, self.stops, self.rotated)
 
     def rotated(self, items, graph, lst, i):
         """List ``lst`` (in ``items``, of control flow ``graph``) with its loop ``i`` as a

@@ -104,8 +104,8 @@ def _label(label, stmts):
 
 
 def nested(st, f):
-    """``st`` with each statement list nested in it replaced by ``f`` of it: a copy
-    (:func:`rebuild`) when it holds any, else ``st`` itself."""
+    """``st`` holding ``f`` of each statement list nested in it in that list's place
+    (:func:`rebuild`); ``st`` itself when it holds none."""
     subs = children(st)
     return rebuild(st, [f(sub) for sub in subs]) if subs else st
 
@@ -343,10 +343,8 @@ def cost(items, depth=0):
 
 def _arms(st, depth):
     """The cost of an ``if``'s arms, an ``else`` holding one ``if`` an ``else if``."""
-    out, els = cost(block(st.iftrue), depth), block(st.iffalse)
-    while len(els) == 1 and isinstance(els[0], c_ast.If):
-        out += 1 + cost(block(els[0].iftrue), depth)
-        els = block(els[0].iffalse)
+    ifs, els = else_chain(st)
+    out = len(ifs) - 1 + sum(cost(block(x.iftrue), depth) for x in ifs)
     return out + (1 + cost(els, depth) if els else 0)
 
 
@@ -592,3 +590,37 @@ def always(body, codes, stops=never):
 def voided(body):
     """``body`` with each ``return`` of a value a ``return;``."""
     return spliced(body, lambda _l, _i, st: [returning()] if isinstance(st, c_ast.Return) else [st])
+
+
+def settled(once, items):
+    """``items`` rewritten by ``once`` (the rewritten items, or None for none) until it
+    rewrites nothing."""
+    while True:
+        got = once(items)
+        if got is None:
+            return items
+        items = got
+
+
+def first_of(f, xs):
+    """The first ``f(x)`` of ``x`` in ``xs`` that is not None, or None."""
+    return next((got for x in xs if (got := f(x)) is not None), None)
+
+
+def else_chain(st):
+    """``(ifs, els)`` of ``if`` statement ``st``: the ``if`` statements of the ``else if``
+    chain it heads, then the statements of its last ``else``."""
+    ifs, els = [st], block(st.iffalse)
+    while len(els) == 1 and isinstance(els[0], c_ast.If):
+        ifs.append(els[0])
+        els = block(els[0].iffalse)
+    return ifs, els
+
+
+def printed_else(st):
+    """The ``else`` of ``if`` statement ``st`` as printed: None when empty, the ``if`` it
+    holds alone (an ``else if``), else as it is."""
+    els = block(st.iffalse)
+    if not els:
+        return None
+    return els[0] if len(els) == 1 and isinstance(els[0], c_ast.If) else st.iffalse

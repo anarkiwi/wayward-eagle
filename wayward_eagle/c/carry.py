@@ -10,10 +10,10 @@ from pycparser import c_ast
 
 from . import query as q
 from .fold import Folder, Site, Types, alike, ancestors, converted, facts, occurrences
-from .fold import settled, valued
+from .fold import valued
 from .ints import MODELS, type_of
 from .listflow import Graph, reached
-from .stmt import assigned, braced, heads, positions, put, rehead, remap, walk
+from .stmt import assigned, braced, heads, positions, put, rehead, remap, settled, walk
 
 OVER = "0xFF"
 
