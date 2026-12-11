@@ -582,3 +582,13 @@ def always(body, codes, stops=_never):
 def voided(body):
     """``body`` with each ``return`` of a value a ``return;``."""
     return spliced(body, lambda _l, _i, st: [returning()] if isinstance(st, c_ast.Return) else [st])
+
+
+def settled(once, items):
+    """``items`` rewritten by ``once`` (the rewritten items, or None for none) until it
+    rewrites nothing."""
+    while True:
+        got = once(items)
+        if got is None:
+            return items
+        items = got

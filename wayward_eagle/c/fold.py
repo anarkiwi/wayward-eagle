@@ -12,7 +12,7 @@ from pycparser import c_ast
 from . import query as q
 from .ints import MODELS, Int, common, literal, promoted, type_of
 from .listflow import Graph, reached
-from .stmt import braced, children, heads, rebuild, reheaded
+from .stmt import braced, children, heads, rebuild, reheaded, settled
 
 #: The most nodes (types aside) the use's expression may hold once ``e`` stands in it.
 SIZE = 24
@@ -382,16 +382,6 @@ class Folder:  # pylint: disable=too-few-public-methods
             ):
                 return False
         return True
-
-
-def settled(once, items):
-    """``items`` rewritten by ``once`` (the rewritten items, or None for none) until it
-    rewrites nothing."""
-    while True:
-        got = once(items)
-        if got is None:
-            return items
-        items = got
 
 
 def converted(types, ret, expr, read, parent):
