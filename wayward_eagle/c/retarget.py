@@ -12,7 +12,7 @@ from . import query as q
 from .fold import volatile
 from .ints import MODELS, type_of
 from .listflow import Graph, copy_of
-from .stmt import braced, children, rebuild
+from .stmt import braced, children, rebuild, settled
 
 
 def _type(name, types, outer):
@@ -78,19 +78,19 @@ def retargeted(items, types, outer=None, stops=None):
     variables' type trees (one whose address ``items`` take held as file-scope is, a store
     through memory reaching it), ``outer`` its file-scope declarators."""
     outer = outer or {}
-    while True:
+
+    def once(items):
         graph = Graph(items, stops)
         made = [_pair(e, types, outer) for e in graph.expr]
         if not any(made):
-            return items
+            return None
         held = _held(graph, made, set(types) - q.addressed(braced(items)))
         at = {}
         for n, name in graph._gotos:  # pylint: disable=protected-access
             at.setdefault(name, []).append(held[n])
-        moved = _moved(items, at, types, outer)
-        if moved is None:
-            return items
-        items = moved
+        return _moved(items, at, types, outer)
+
+    return settled(once, items)
 
 
 def _moved(items, at, types, outer):

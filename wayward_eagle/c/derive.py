@@ -10,7 +10,7 @@ from collections import Counter
 from pycparser import c_ast
 
 from . import query as q
-from .stmt import args_dropped, pure
+from .stmt import args_dropped, pure, settled
 
 
 def derivable(items, params):
@@ -36,8 +36,8 @@ def derived(pieces, top, defs):
     """``pieces`` (:class:`~.reduce.Piece`) with each parameter of ``defs`` (:func:`derivable`)
     that a piece other than ``top`` takes beside every variable it is computed from set at
     the piece's start instead, its argument gone from each call of the piece."""
-    pieces = list(pieces)
-    while True:
+
+    def once(pieces):
         found = next(
             (
                 (k, i)
@@ -49,7 +49,7 @@ def derived(pieces, top, defs):
             None,
         )
         if found is None:
-            return pieces
+            return None
         k, i = found
         p = pieces[k]
         a = p.args[i]
@@ -60,7 +60,9 @@ def derived(pieces, top, defs):
             at += 1
         items = [*p.items[:at], init, *p.items[at:]]
         pieces[k] = p._replace(args=p.args[:i] + p.args[i + 1 :], items=items)
-        pieces = [_unset(x._replace(items=args_dropped(x.items, p.name, {i})), a) for x in pieces]
+        return [_unset(x._replace(items=args_dropped(x.items, p.name, {i})), a) for x in pieces]
+
+    return settled(once, list(pieces))
 
 
 def _init_of(st, defs, names):

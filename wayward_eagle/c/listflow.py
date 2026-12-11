@@ -21,6 +21,7 @@ from .stmt import (
     PURE,
     rehead,
     remap,
+    settled,
     spliced,
 )
 
@@ -312,7 +313,8 @@ def unstored(items, local, stops=None, outer=None):
     """``items`` without each store ``v = e;`` to a variable of ``local`` dead after it: gone
     when ``e`` is computed from variables, constants and elements of arrays ``outer`` (the
     file-scope declarators) declares, none ``volatile``; ``e;`` when it calls or stores."""
-    while True:
+
+    def once(items):
         graph, new = Graph(items, stops), {}
         for lst, i, st in _positions(items):
             if assigned(st) in local and st.lvalue.name not in graph.live_out(
@@ -322,9 +324,9 @@ def unstored(items, local, stops=None, outer=None):
                     new[(id(lst), i)] = []
                 elif q.calls(st.rvalue) or q.writes(st.rvalue):
                     new[(id(lst), i)] = [st.rvalue]
-        if not new:
-            return items
-        items = spliced(items, lambda lst, i, st, new=new: new.get((id(lst), i), [st]))
+        return spliced(items, lambda lst, i, st: new.get((id(lst), i), [st])) if new else None
+
+    return settled(once, items)
 
 
 def _reads_only(e, outer):

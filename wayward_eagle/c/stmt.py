@@ -592,3 +592,8 @@ def settled(once, items):
         if got is None:
             return items
         items = got
+
+
+def first_of(f, xs):
+    """The first ``f(x)`` of ``x`` in ``xs`` that is not None, or None."""
+    return next((got for x in xs if (got := f(x)) is not None), None)
