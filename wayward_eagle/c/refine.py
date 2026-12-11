@@ -20,14 +20,19 @@ from .stmt import (
     children,
     cost,
     dropped,
+    else_chain,
     ends_in_jump,
     iff,
     is_fallthrough,
     labels,
+    mapped,
     names_in,
     negate,
+    nested,
+    positions,
     pure,
     rebuild,
+    settled,
     swap,
     targets,
     walk,
@@ -43,13 +48,8 @@ ORDERED = ("<", ">", "<=", ">=", "==", "!=")
 def jumps_out(items, kind):
     """Whether ``items`` hold a ``kind`` (``c_ast.Break`` or ``c_ast.Continue``) leaving the
     loop or ``switch`` around them."""
-    for st in items:
-        if isinstance(st, kind):
-            return True
-        nested = isinstance(st, q.LOOPS) or (isinstance(st, c_ast.Switch) and kind is c_ast.Break)
-        if not nested and any(jumps_out(sub, kind) for sub in children(st)):
-            return True
-    return False
+    held = (*q.LOOPS, c_ast.Switch) if kind is c_ast.Break else q.LOOPS
+    return any(isinstance(st, kind) for st in walk(items, held))
 
 
 def _leaves(items):
@@ -205,21 +205,12 @@ def _init(before, v, own):
     return None
 
 
-def _spots(items):
-    """``(list, index, statement)`` of the statements in ``items`` outside nested loops."""
-    for i, st in enumerate(items):
-        yield items, i, st
-        if not isinstance(st, q.LOOPS):
-            for sub in children(st):
-                yield from _spots(sub)
-
-
 def _updates(items, v):
     """``[(list, index)]`` of the statement ending each path through loop body ``items``
     that goes on to the next iteration (past its end or by ``continue``), each storing ``v``
     alone (:func:`step_of`), or None when some such path ends otherwise."""
     out = []
-    for lst, i, st in _spots(items):
+    for lst, i, st in positions(items, q.LOOPS):
         if isinstance(st, c_ast.Continue):
             if i == 0 or not step_of(lst[i - 1], v):
                 return None
@@ -276,14 +267,8 @@ def _chain(st):
     if isinstance(st, c_ast.Switch):
         dflt = any(isinstance(x, c_ast.Default) for x in block(st.stmt))
         return (None, [list(b) for _, b in arms(st)]) if dflt else None
-    ifs = []
-    while True:
-        ifs.append(st)
-        els = block(st.iffalse)
-        if len(els) == 1 and isinstance(els[0], c_ast.If):
-            st = els[0]
-            continue
-        return (ifs, [list(block(x.iftrue)) for x in ifs] + [list(els)]) if els else None
+    ifs, els = else_chain(st)
+    return (ifs, [list(block(x.iftrue)) for x in ifs] + [list(els)]) if els else None
 
 
 def _unchain(st, ifs, lists):
@@ -393,9 +378,7 @@ def refined(items, own):
     (:func:`sequenced`), shaped (:func:`shaped`) and counted (:func:`counted`); ``own`` the
     function's variables."""
     out = []
-    for st in items:
-        if children(st):
-            st = rebuild(st, [refined(sub, own) for sub in children(st)])
+    for st in mapped(items, lambda sub: refined(sub, own)):
         tail = []
         if isinstance(st, (c_ast.If, c_ast.Switch)):
             lead, st, tail = common(st, own)
@@ -416,11 +399,26 @@ def refined(items, own):
 
 def _loops(items):
     """``(list, index, loop)`` of every loop in ``items``."""
-    for i, st in enumerate(items):
-        if isinstance(st, q.LOOPS):
-            yield items, i, st
-        for sub in children(st):
-            yield from _loops(sub)
+    return ((lst, i, st) for lst, i, st in positions(items) if isinstance(st, q.LOOPS))
+
+
+def each_loop(items, stops, rewrite):
+    """``items`` with each loop rewritten by ``rewrite(items, graph, list, index)`` (the list
+    holding it rewritten, or None; ``graph`` the :class:`~.listflow.Graph` of ``items``,
+    ``stops`` noreturn calls) until it rewrites none; a loop it leaves is not tried again."""
+    failed = {}
+
+    def once(items):
+        graph = Graph(items, stops)
+        for lst, i, st in _loops(items):
+            if id(st) not in failed:
+                got = rewrite(items, graph, lst, i)
+                if got is not None:
+                    return swap(items, lst, got)
+                failed[id(st)] = st
+        return None
+
+    return settled(once, items)
 
 
 def _steps(exprs):
@@ -609,7 +607,7 @@ def _candidates(vals):
 
 def bound(op, k, consts, rank=0, like=None):
     """The sort key of comparison ``op`` against ``k`` read as a bound, least most readable:
-    ``k`` one of ``consts`` (the literals written), ``op`` the operator ``like`` it replaces,
+    ``k`` one of ``consts`` (the literals written), ``op`` the operator ``like`` written,
     an ordered comparison over ``!=``, ``k`` not negative, of ``rank`` 0 (the variable
     itself), strict."""
     return (k not in consts, op != like, op == "!=", k < 0, rank > 0, len(op) > 1)
@@ -638,18 +636,7 @@ class Rotation:
 
     def __call__(self, items):
         """``items`` with every loop that rotates rotated."""
-        failed = {}
-        while True:
-            graph = Graph(items, self.stops)
-            for lst, i, st in _loops(items):
-                if id(st) not in failed:
-                    got = self.rotated(items, graph, lst, i)
-                    if got is not None:
-                        items = swap(items, lst, got)
-                        break
-                    failed[id(st)] = st
-            else:
-                return items
+        return each_loop(items, self.stops, self.rotated)
 
     def rotated(self, items, graph, lst, i):
         """List ``lst`` (in ``items``, of control flow ``graph``) with its loop ``i`` as a
@@ -742,13 +729,14 @@ def _widens(t, bits):
 def trimmed(items, ret):
     """``items`` without a ``return;`` ending them when ``ret`` (a function returning
     nothing), and no loop body ending in ``continue;``; an ``if`` ending them trimmed."""
-    out = []
-    for st in items:
-        if children(st):
-            loop = isinstance(st, q.LOOPS)
-            subs = [trimmed(b, False) for b in children(st)]
-            st = rebuild(st, [_trim(b, c_ast.Continue) for b in subs] if loop else subs)
-        out.append(st)
+    out = [
+        (
+            nested(st, lambda b: _trim(trimmed(b, False), c_ast.Continue))
+            if isinstance(st, q.LOOPS)
+            else nested(st, lambda b: trimmed(b, False))
+        )
+        for st in items
+    ]
     return _trim(out, c_ast.Return) if ret else out
 
 

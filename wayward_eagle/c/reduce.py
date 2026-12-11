@@ -37,19 +37,25 @@ from .stmt import (
     children,
     cost,
     ends_in_jump,
+    first_of,
     fresh,
     gotos,
     iff,
     is_fallthrough,
     is_goto,
+    is_jump,
     is_site,
     labels,
     names_in,
     negate,
+    nested,
+    never,
     order,
     own,
+    printed_else,
     rebuild,
     returning,
+    settled,
     spliced,
     swap,
     unelsed,
@@ -62,11 +68,6 @@ from .stmt import (
 THRESHOLD = 25
 #: What a function returning an exit code returns (:class:`Piece`).
 STATUS = "status"
-
-
-def never(_st):
-    """No statement is a call that never returns."""
-    return False
 
 
 class Function(NamedTuple):
@@ -210,10 +211,6 @@ class At(NamedTuple):
         )
 
 
-def _is_jump(st):
-    return isinstance(st, q.JUMPS) or is_fallthrough(st)
-
-
 def _kind(st, k, items, at):
     """The kind of exit jump ``st`` (statement ``k`` of ``items``) takes out of the block,
     ``"stay"`` for none, None for a fall into the next case, which no extraction carries."""
@@ -231,7 +228,7 @@ def _kinds(items, at):
     ``break``, ``continue``), or None when it may fall into the next case."""
     out = set()
     for k, st in enumerate(items):
-        if _is_jump(st):
+        if is_jump(st):
             got = {_kind(st, k, items, at)}
         else:
             got = set()
@@ -251,14 +248,14 @@ def _recode(items, codes, end, at):
     None), and each other return (one after a call that never returns) ``end()``."""
     out = []
     for k, st in enumerate(items):
-        if _is_jump(st):
+        if is_jump(st):
             kind = _kind(st, k, items, at)
             if kind in codes:
                 st = end() if codes[kind] is None else returning(codes[kind])
             elif isinstance(st, c_ast.Return):
                 st = end()
-        elif children(st):
-            st = rebuild(st, [_recode(sub, codes, end, at.into(st)) for sub in children(st)])
+        else:
+            st = nested(st, lambda sub, inner=at.into(st): _recode(sub, codes, end, inner))
         out.append(st)
     return out
 
@@ -432,7 +429,8 @@ def ending(items, jump, depth=0):
     ``return`` or ``continue``), each ``if`` ending this level either way leaving first by
     one arm and the other after it, wherever that lowers the cost (:func:`cost`) once the
     statements moved up end the level in turn; each rewrite lowers it, so they end."""
-    while True:
+
+    def once(items):
         low, best = cost(items, depth), None
         for i in range(len(items) - 1, -1, -1):
             for head, rest in _exits(items, i, jump) if isinstance(items[i], c_ast.If) else ():
@@ -440,9 +438,9 @@ def ending(items, jump, depth=0):
                 c = cost(got, depth)
                 if c < low:
                     low, best = c, got
-        if best is None:
-            return items
-        items = best
+        return best
+
+    return settled(once, items)
 
 
 def guarded(items):
@@ -469,7 +467,7 @@ def flattened(items, depth=0):
             body = ending(flattened(block(st.stmt), depth + 1), c_ast.Continue, depth + 1)
             st = rebuild(st, [body])
         elif isinstance(st, c_ast.Switch):
-            st = rebuild(st, [flattened(b, depth + 1) for b in children(st)])
+            st = nested(st, lambda b: flattened(b, depth + 1))
         out.append(st)
     return out
 
@@ -641,12 +639,7 @@ def _clean(items):
         if not children(st):
             return [st]
         if isinstance(st, c_ast.If):
-            els = block(st.iffalse)
-            st.iffalse = (
-                None
-                if not els
-                else els[0] if len(els) == 1 and isinstance(els[0], c_ast.If) else st.iffalse
-            )
+            st.iffalse = printed_else(st)
         if isinstance(st, c_ast.Switch):
             for _, sub in arms(st)[:-1]:
                 if not ends_in_jump(sub):
@@ -889,15 +882,12 @@ def joined(pieces, fn):
     """``pieces`` with each status piece returning only "go on" (0) or "return" (1), tested
     by one site its caller (returning nothing) reaches through ``if`` arms, calling the code
     at the join instead (:func:`_join`), until none is left so."""
-    pieces = list(pieces)
-    while True:
-        for k, x in enumerate(pieces):
-            got = _join(pieces, k, fn) if x.ret == STATUS and fn.void else None
-            if got is not None:
-                pieces = got
-                break
-        else:
-            return pieces
+
+    def once(pieces):
+        status = [k for k, x in enumerate(pieces) if x.ret == STATUS]
+        return first_of(lambda k: _join(pieces, k, fn), status)
+
+    return settled(once, list(pieces)) if fn.void else list(pieces)
 
 
 def _rejoined(items, join):

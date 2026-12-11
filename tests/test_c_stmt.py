@@ -47,3 +47,26 @@ def test_gotos_outside_a_list_are_the_rest_s_targets(cc):
     for chunk in _blocks(items):
         outside = set(stmt.gotos(items) - stmt.gotos(chunk))
         assert outside == stmt.targets(stmt.swap(items, chunk, []))
+
+
+def test_positions_index_each_statement_and_skip_nested_lists(cc):
+    """Each position holds its statement; ``skip`` leaves out what a loop holds alone."""
+    items = cc.items(BODY)
+    every = list(stmt.positions(items))
+    assert all(lst[i] is st for lst, i, st in every)
+    assert [type(st).__name__ for st in stmt.walk(items)].count("Goto") == 3
+    outside = [type(st).__name__ for st in stmt.walk(items, stmt.LOOPS)]
+    assert outside.count("Goto") == 2 and "While" in outside and "If" in outside
+
+
+def test_put_and_nested(cc):
+    """Statements put at positions replace theirs; ``nested`` copies only a holder."""
+    items = cc.items(BODY)
+    gone = {(id(lst), i): [] for lst, i, st in stmt.positions(items) if stmt.is_goto(st)}
+    assert not stmt.gotos(stmt.put(items, gone))
+    assert stmt.labels(stmt.put(items, gone)) == {"a", "b"}
+    call = items[-1]
+    assert stmt.nested(call, lambda sub: []) is call
+    loop = next(st for st in items if st.__class__.__name__ == "While")
+    emptied = stmt.nested(loop, lambda sub: [])
+    assert emptied is not loop and stmt.children(emptied) == [[]] and stmt.children(loop)[0]

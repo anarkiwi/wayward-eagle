@@ -12,7 +12,7 @@ from pycparser import c_ast
 from . import query as q
 from .ints import MODELS, Int, common, literal, promoted, type_of
 from .listflow import Graph, reached
-from .stmt import braced, children, heads, rebuild, reheaded
+from .stmt import braced, heads, positions, reheaded, settled, spliced
 
 #: The most nodes (types aside) the use's expression may hold once ``e`` stands in it.
 SIZE = 24
@@ -246,13 +246,6 @@ class Site(NamedTuple):
     read: object
 
 
-def _positions(items):
-    for i, st in enumerate(items):
-        yield items, i, st
-        for sub in children(st):
-            yield from _positions(sub)
-
-
 class Folder:  # pylint: disable=too-few-public-methods
     """The folds of one statement list: ``types`` its locals' type trees, ``ret`` the type
     tree the function returns (None for nothing), ``outer`` as :class:`Types` takes it."""
@@ -271,7 +264,7 @@ class Folder:  # pylint: disable=too-few-public-methods
     def _once(self, items):
         graph = Graph(items, self.stops)
         before = q.cognitive(braced(items))
-        for lst, i, st in _positions(items):
+        for lst, i, st in positions(items):
             site = self._site(graph, items, (id(lst), i), st)
             if site is None:
                 continue
@@ -384,16 +377,6 @@ class Folder:  # pylint: disable=too-few-public-methods
         return True
 
 
-def settled(once, items):
-    """``items`` rewritten by ``once`` (the rewritten items, or None for none) until it
-    rewrites nothing."""
-    while True:
-        got = once(items)
-        if got is None:
-            return items
-        items = got
-
-
 def converted(types, ret, expr, read, parent):
     """The type tree ``read``'s context in expression ``expr`` (``parent`` its parent, None
     at the top) converts it to (``types`` a :class:`Types`, ``ret`` what the function
@@ -448,7 +431,7 @@ def _reach_reads(graph, d, bit):
 def _use_of(items, graph, n):
     """``(statement, position, expression)`` of the statement of ``items`` evaluating node
     ``n``."""
-    for lst, i, st in _positions(items):
+    for lst, i, st in positions(items):
         nodes = graph.heads.get((id(lst), i), [])
         if n in nodes:
             return st, (id(lst), i), heads(st)[nodes.index(n)]
@@ -514,16 +497,15 @@ def _nodes(e):
 
 def _edited(items, site, new):
     """``items`` without ``site``'s definition and its use evaluating ``new``."""
-    out = []
-    for i, st in enumerate(items):
-        if (id(items), i) == site.define:
-            continue
-        if (id(items), i) == site.spot:
-            st = reheaded(st, [new if x is site.expr else x for x in heads(st)])
-        if children(st):
-            st = rebuild(st, [_edited(sub, site, new) for sub in children(st)])
-        out.append(st)
-    return out
+
+    def edit(lst, i, st):
+        if (id(lst), i) == site.define:
+            return []
+        if (id(lst), i) == site.spot:
+            return [reheaded(st, [new if x is site.expr else x for x in heads(st)])]
+        return [st]
+
+    return spliced(items, edit)
 
 
 def folded(items, types, ret=None, outer=None, stops=None):  # pylint: disable=too-many-arguments
