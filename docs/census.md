@@ -113,7 +113,8 @@ reading it as it tests it.
 
 A condition with an effect that is only a call, under casts, `!` or a comparison with a
 constant, of a function defined in the file that returns an integer and whose every
-`return` returns a constant (an exit code), where no argument has an effect and no
+`return` returns an exit code: a constant, or the call of such a function whose arguments have
+no effect, where no argument has an effect and no
 automatic variable of the caller is addressed (by `&`, or as an array), so the callee
 reaches none of the caller's objects. `if (step()) return;` is the site.
 
@@ -308,7 +309,8 @@ statement for statement, elsewhere in the same function: AST equality with refer
 by name and scope, so blocks declaring and using their own variables alike match, and
 literals equal by their spelling wherever it is (a header's macro included). Statements are
 clang's: one declaration statement, or a chain of `case` labels with its first statement, is
-one. A call and a `return;` alone is no sequence: it calls code its callers share
+one, and the end of a function returning nothing is the `return;` it does. A call and a
+`return;` alone is no sequence: it calls code its callers share
 instead of copying it. One site per distinct sequence, its detail its length and the lines of
 every copy.
 

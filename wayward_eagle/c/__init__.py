@@ -38,7 +38,8 @@ from .query import (
     walk,
     writes,
 )
-from .reduce import THRESHOLD, declarators, prototypes, reduce_function, reduce_unit
+from .extract import THRESHOLD
+from .reduce import declarators, prototypes, reduce_function, reduce_unit
 from .printer import Generator, format_c, render, text
 from .shifts import HELPERS, definition, helpers, is_helper, unique_helpers
 

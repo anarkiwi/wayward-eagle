@@ -286,3 +286,14 @@ def test_loops_that_do_not_sequence_stay(cc):
     assert cc.same(
         refine.sequenced(st), "for (;;) { x(); if (p) { continue; } if (!q) break; } return;"
     )
+
+
+def test_a_hoist_repeating_a_pair_of_statements_stays(cc):
+    """Statements leading a jumping arm and the statements after it move before the ``if``
+    unless that puts one after a statement it follows elsewhere in the function."""
+    lone = cc.items("v1 = p; if (q) { v2 = v1; return; } v2 = v1; w(v2);")
+    assert cc.same(refine.refined(lone, LOCAL), "v1 = p; v2 = v1; if (q) { return; } w(v2);")
+    paired = cc.items("v1 = p; if (q) { v2 = v1; return; } v2 = v1; w(v2); v1 = p; v2 = v1;")
+    assert cc.text(refine.refined(paired, LOCAL)) == cc.text(paired)
+    arms = cc.items("v1 = p; if (q) { v2 = v1; x(); } else { v2 = v1; y(); } v1 = p; v2 = v1;")
+    assert cc.text(refine.refined(arms, LOCAL)) == cc.text(arms)

@@ -378,6 +378,7 @@ def test_readers_configured(tmp_path):
 
 
 STATUS = "int h(int c) { if (c) { g = c; return 1; } return 0; }\n"
+CALLS_N = "void f(int c) { if (n(c)) { tick(); } }"
 
 
 @pytest.mark.parametrize(
@@ -395,6 +396,9 @@ STATUS = "int h(int c) { if (c) { g = c; return 1; } return 0; }\n"
         ("int k(int);\nvoid f(int c) { if (k(c)) { tick(); } }", False),
         ("int k(int c) { g = c; return g; }\nvoid f(int c) { if (k(c)) { tick(); } }", False),
         ("int k(int c) { g = c; return 0; }\nvoid f(int c) { if (k(c) && h(c)) tick(); }", False),
+        ("int n(int c) { if (c) { return 2; } return h(c); }\n" + CALLS_N, True),
+        ("int n(int c) { return h(g = c); }\n" + CALLS_N, False),
+        ("int n(int c) { return h(c) + 1; }\n" + CALLS_N, False),
     ],
 )
 def test_status_call(tmp_path, body, status):
@@ -506,13 +510,20 @@ def test_locals_per_function(tmp_path):
 
 
 def test_duplicate_sequences_are_maximal(tmp_path):
-    """A repeated sequence is reported once, at its longest, with every copy."""
+    """A repeated sequence is reported once, at its longest, with every copy; the end of a
+    function returning nothing is the ``return;`` it does."""
     body = (
         "void f(int c) { g = 1; tick(); g = 2; if (c) { g = 1; tick(); g = 2; }"
         " { g = 1; tick(); } }"
     )
     got = sites(tmp_path, body, (), "duplicate-code")
     assert sorted(s.detail.split(" at ")[0] for s in got) == ["2 statements", "3 statements"]
+    ended = "void f(int c) { if (c) { g = 1; tick(); return; } g = 2; g = 1; tick(); }"
+    got = sites(tmp_path, ended, (), "duplicate-code")
+    assert [s.detail.split(" at ")[0] for s in got] == ["3 statements"]
+    valued = "int f(int c) { if (c) { g = 1; tick(); return 0; } g = 1; tick(); return 1; }"
+    got = sites(tmp_path, valued, (), "duplicate-code")
+    assert [s.detail.split(" at ")[0] for s in got] == ["2 statements"]
 
 
 def test_duplicate_code_leaves_tail_calls(tmp_path):

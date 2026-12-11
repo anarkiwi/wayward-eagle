@@ -341,6 +341,20 @@ def cost(items, depth=0):
     return out
 
 
+def size(items):
+    """The number of statements of ``items``, nested ones included, as clang counts them:
+    blocks, labels and empty statements none."""
+    out = 0
+    for st in items:
+        if isinstance(st, c_ast.Label):
+            out += size([] if st.stmt is None else [st.stmt])
+        elif isinstance(st, c_ast.Compound):
+            out += size(block(st))
+        elif st is not None and not isinstance(st, c_ast.EmptyStatement):
+            out += 1 + sum(size(sub) for sub in children(st))
+    return out
+
+
 def _arms(st, depth):
     """The cost of an ``if``'s arms, an ``else`` holding one ``if`` an ``else if``."""
     ifs, els = else_chain(st)
