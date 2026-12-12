@@ -367,7 +367,27 @@ def _declare(items, names, types):
             out[first] = c_ast.For(c_ast.DeclList([d]), st.cond, st.next, st.stmt, st.coord)
         else:
             starts.append(d)
+        if d.init is None or _stores(out, v) > 1:
+            _unqualified(d, "const")
     return starts + out
+
+
+def _stores(items, v):
+    """How many places in ``items`` store to variable ``v``, an initialized declaration of it
+    among them."""
+    return sum(
+        (isinstance(c, c_ast.Decl) and c.name == v and c.init is not None)
+        or getattr(q.variable(q.stored(c)), "name", None) == v
+        for st in items
+        for c in q.walk(st)
+    )
+
+
+def _unqualified(d, qual):
+    """Declaration ``d`` (of a variable) without ``qual`` on the object it declares."""
+    d.type.quals = [x for x in d.type.quals if x != qual]
+    if isinstance(d.type, c_ast.TypeDecl):
+        d.quals = [x for x in d.quals if x != qual]
 
 
 def _alone(items, st, v):
