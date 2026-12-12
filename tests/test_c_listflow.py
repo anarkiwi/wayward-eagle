@@ -3,7 +3,7 @@ and the rewrites they justify."""
 
 from pycparser import c_ast
 
-from conftest import LOCAL
+from conftest import LOCAL, behaves
 from wayward_eagle.c import listflow as flow, stmt
 from wayward_eagle.c import reduce as r
 
@@ -89,6 +89,19 @@ def test_copies_propagate_when_every_use_has_them(cc):
     narrow = {**TYPES, "v2": c_ast.TypeDecl(None, [], None, c_ast.IdentifierType(["char"]))}
     items = cc.items("v2 = v1; w(v2);")
     assert cc.text(flow.propagated(items, narrow)) == cc.text(items)
+
+
+def test_copies_propagate_into_stores_through_pointers(cc, tmp_path):
+    """A copy read by a store through a pointer or into an array element is read there in
+    place of the copy's variable, the pointer itself renamed when it is the copy."""
+    got = flow.propagated(cc.items("int *a, *b; v1 = 3; *a = v1; b = a; *b = v1 + 1;"), TYPES)
+    assert cc.same(flow.unstored(got, LOCAL), "int *a, *b; *a = 3; b = a; *b = 3 + 1;")
+    ptrs = {v: c_ast.PtrDecl([], INT) for v in ("a", "b")}
+    got = flow.propagated(cc.items("int *a, *b; a = &p; b = a; *b = 3; b[1] = 2;"), ptrs)
+    assert cc.same(got, "int *a, *b; a = &p; b = a; *a = 3; a[1] = 2;")
+    src = "int r[2]; void f(void) { int v1 = q; int *v2 = r; *v2 = v1; v2[1] = v1 + 1; "
+    src += "w(r[0] + r[1]); }"
+    behaves(tmp_path, src)
 
 
 def test_dead_stores_of_pure_values_go(cc):
