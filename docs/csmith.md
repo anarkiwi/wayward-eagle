@@ -14,7 +14,7 @@ docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp \
   python3 tools/csmith_check.py --seeds 1:501 -j 8
 ```
 
-`--seeds A:B` or `--seeds 3,17,40` picks seeds, `--csmith-args` replaces the default
+`--seeds` picks seeds, comma-separated seeds and `A:B` ranges (`1:501,1271`), `--csmith-args` replaces the default
 Csmith options (`--max-funcs 6 --max-block-depth 4`; `""` for Csmith's own defaults).
 Outcomes are `same`, `differs`, `reduce-error`, `reduce-timeout`, `reduced-no-build` and
 `skipped`; each failing seed's `orig.c`, `reduced.c` and `outcome.txt` stay in

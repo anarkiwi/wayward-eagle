@@ -93,17 +93,18 @@ def one(seed, include, args):
 
 
 def seeds_of(spec):
-    """Seeds of ``A:B`` (``A`` to ``B - 1``) or a comma-separated list."""
-    if ":" in spec:
-        a, b = spec.split(":")
-        return list(range(int(a), int(b)))
-    return [int(s) for s in spec.split(",")]
+    """Seeds of comma-separated items, each a seed or ``A:B`` (``A`` to ``B - 1``)."""
+    out = []
+    for item in spec.split(","):
+        a, _, b = item.partition(":")
+        out += range(int(a), int(b)) if b else [int(a)]
+    return sorted(set(out))
 
 
 def main(argv=None):
     """Check each seed, ``jobs`` at a time; exit status 1 if any fails."""
     ap = argparse.ArgumentParser()
-    ap.add_argument("--seeds", default="1:101", help="A:B or a comma-separated list")
+    ap.add_argument("--seeds", default="1:101", help="seeds and A:B ranges, comma-separated")
     ap.add_argument("-j", "--jobs", type=int, default=len(os.sched_getaffinity(0)))
     ap.add_argument("--out", type=pathlib.Path, default=pathlib.Path("out/csmith"))
     ap.add_argument("--csmith-args", default=CSMITH_ARGS, help="options to csmith")
