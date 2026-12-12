@@ -61,7 +61,7 @@ jobs:
             -v "$PWD/out:/src/out" wayward-eagle-csmith \
             python3 tools/csmith_check.py --volatile --out out/csmith-volatile \
               --seeds ${{ steps.seeds.outputs.range }} -j "$(nproc)"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: csmith-failures
