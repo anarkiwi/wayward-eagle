@@ -20,5 +20,20 @@ Outcomes are `same`, `differs`, `reduce-error`, `reduce-timeout`, `reduced-no-bu
 `skipped`; each failing seed's `orig.c`, `reduced.c` and `outcome.txt` stay in
 `OUT/<seed>/`, and the exit status is 1 if any seed fails.
 
-CI runs seeds 1 to 500 on every pull request and push, and 2000 fresh seeds weekly;
+## Volatile accesses
+
+Values alone do not show a dropped or added volatile access, which C counts as observable
+behaviour. With `--volatile`, a seeded share (`--volatile-rate`, default 0.3) of each
+program's scalar locals whose address is never taken is made `volatile` (Csmith makes few
+volatile locals of its own; adding `volatile` never changes what a program computes). Both
+programs are then built with clang at `-O0` to textual LLVM IR, where each volatile access is
+one `load volatile`, `store volatile` or volatile `llvm.mem*` call in the order the abstract
+machine makes them. `tools/volatile_trace.py` rewrites each into a call that logs its kind,
+type and value through the runtime `tools/volatile_trace.c` (pointer values and addresses are
+not logged), which writes the number of accesses, their hash and the first 256 to the file
+`$VOLATILE_TRACE` at exit. A seed is `volatile-differs` when checksums match but traces do not;
+a seed with no local made volatile is skipped.
+
+CI runs seeds 1 to 500 on every pull request and push, and 2000 fresh seeds weekly, both
+without and with `--volatile`;
 failing seeds are uploaded as the `csmith-failures` artifact.
