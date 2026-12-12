@@ -52,7 +52,7 @@ def _fold(st, call, types, outer):
     others = args[:i] + args[i + 1 :]
     if any(isinstance(n, c_ast.ID) and n.name == v for a in others for n in q.walk(a)):
         return None
-    if not _same_type(types[v], _param(outer.get(q.callee(call)), i)):
+    if not same_type(types[v], _param(outer.get(q.callee(call)), i)):
         return None
     for e in [st.rvalue, *others]:
         got = facts(e, set(types))
@@ -71,7 +71,7 @@ def _param(decl, i):
     return params[i].type if i < len(params) and isinstance(params[i], c_ast.Decl) else None
 
 
-def _same_type(a, b):
+def same_type(a, b):
     """Whether type trees ``a`` and ``b`` both name one plain type, the same."""
     if not (isinstance(a, c_ast.TypeDecl) and isinstance(b, c_ast.TypeDecl)):
         return False
