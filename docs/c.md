@@ -137,7 +137,7 @@ formatter alone. `Generator` subclasses pycparser's `CGenerator`:
 ## Reducing
 
 `reduce_function(fd, noreturn=frozenset(), status=None, taken=frozenset(), outer=None, *,
-carries=True, recut=True, name=None)` rewrites a `FuncDef` ([rewrites](rewrites.md)) into `[FuncDef]`: the definitions of the
+carries=True, recut=True, name=None, volatile=frozenset())` rewrites a `FuncDef` ([rewrites](rewrites.md)) into `[FuncDef]`: the definitions of the
 [helpers](rewrites.md#finishing) its pieces call first, the pieces (`static`) next and `fd`'s own last; `noreturn` names functions that never return, `status` is the type tree
 of exit codes (`int` by default), `taken` names the pieces may not take, and `outer` maps the
 names of file-scope objects and functions `fd` may mention to their declarators (a
@@ -147,7 +147,9 @@ names of file-scope objects and functions `fd` may mention to their declarators 
 again](rewrites.md#finishing); `name(parent, piece)`, when given, names each
 `static` piece (`parent` the name of `fd`, `piece` its `FuncDef`, statements of which keep
 the `coord` of those they were rebuilt from), a name that is no identifier, is taken or is
-None keeping the piece's own (`wayward_eagle.c.naming`). `fd` needs no unit: types
+None keeping the piece's own (`wayward_eagle.c.naming`); `volatile` names variables (and
+typedefs and tags, `struct S`) whose accesses are volatile beyond those `fd`'s declarations
+and `outer` spell so, each access to which every rewrite keeps. `fd` needs no unit: types
 come from its declarations (locals may be declared without initializers anywhere in the
 body) and `outer`; each statement's `coord` is kept on the statements moved or rebuilt, and
 never compared. `prototypes(functions)` gives the pieces' declarations (helpers aside),
@@ -155,7 +157,7 @@ never compared. `prototypes(functions)` gives the pieces' declarations (helpers 
 several `reduce_function` calls joined into one file, and `declarators(unit)` a unit's (or `FileAST`'s) file-scope declarators, typedefs aside.
 `reduce_unit(unit, status=None, functions=None, carries=True, recut=True)` returns the file's text with each function
 (or each named in `functions`) replaced by its pieces and their prototypes, the rest as
-written, `outer` the unit's declarators.
+written, `outer` the unit's declarators and `volatile` what clang's types say of each function's variables (`volatiles.unit_names`).
 
 ```
 wayward-eagle reduce FILE.c [-o OUT.c] [-I DIR] [--status-type T] [--no-carries] [--no-recut]
@@ -166,6 +168,7 @@ Modules the reducer is built from, each over bare `c_ast`:
 | Module | What |
 |---|---|
 | `wayward_eagle.c.stmt` | the statement-list API: a body as nested statement lists (`block`, `braced`, `children`, `rebuild`, `remap`, `swap`, `dropped`, `heads`, `reheaded`, `guarded`), what they read and write (`names_in`, `reads_in`, `writes`, `own`, `assigned_first`, `order`), jumps (`ends_in_jump`, `is_jump`), `cost`, and builders (`iff`, `negate`, `call`, `returning`) |
+| `wayward_eagle.c.volatiles` | which variables are volatile (`named`, `touches`, `involves`, `kinds`, `unit_names`), within the `scope` `reduce_function` opens; every rewrite asks before dropping, moving or passing an access |
 | `wayward_eagle.c.listflow` | the control flow graph of a statement list, keyed by statement position; liveness, available copies (of variables and integer constants), reachability; copy propagation, dead stores and unreached statements dropped |
 | `wayward_eagle.c.fold` | single-use temporaries folded into their use: what expressions read, store and change (`facts`, `clash`), integer types and value ranges of expressions (`Types`, `Bound`), the fold (`Folder`, `folded`) |
 | `wayward_eagle.c.carry` | add-with-carry chains as exact `uint16_t` sums (`Carrier`, `carried`) |

@@ -10,6 +10,7 @@ from typing import NamedTuple
 from pycparser import c_ast
 
 from . import query as q
+from . import volatiles
 from .ints import MODELS, Int, common, literal, promoted, type_of
 from .listflow import Graph, reached
 from .stmt import braced, heads, positions, reheaded, settled, spliced
@@ -32,9 +33,9 @@ def facts(
     e, local, skip=frozenset(), without=None, arrays=frozenset()
 ):  # pylint: disable=too-many-arguments,too-many-positional-arguments
     """:class:`Facts` of expression ``e`` over locals ``local`` (the object a plain ``=``
-    stores to is not read, though what locates it is, nor is an array of ``arrays`` named):
-    the subtree ``without`` left out, and the store or call of each node whose id ``skip``
-    holds (the ancestors of ``without``, acting after it) not counted."""
+    stores to is not read, though what locates it is, nor is an array of ``arrays`` named;
+    an access to a volatile object is memory and an effect): the subtree ``without`` left
+    out, and the store or call of each node whose id ``skip`` holds not counted."""
     reads, stores, memory, effect = set(), set(), False, False
     callees = {id(n.name) for n in q.walk(e) if isinstance(n, c_ast.FuncCall)}
     fields = {id(n.field) for n in q.walk(e) if isinstance(n, c_ast.StructRef)}
@@ -42,7 +43,10 @@ def facts(
     todo = [e]
     while todo:
         n = todo.pop()
-        if n is None or n is without or isinstance(n, q.TYPES):
+        if n is None or n is without:
+            continue
+        memory, effect = (x or _volatile(n, callees | fields) for x in (memory, effect))
+        if isinstance(n, q.TYPES):
             continue
         todo += q.kids(n)
         if id(n) in targets or id(n) in callees | fields:
@@ -65,6 +69,14 @@ def facts(
             else:
                 effect = True
     return Facts(frozenset(reads), frozenset(stores), memory, effect)
+
+
+def _volatile(n, names):
+    """Whether node ``n`` is a volatile variable (not a callee or field, whose ids ``names``
+    holds) or a type name that :func:`~.volatiles.involves` one."""
+    if isinstance(n, c_ast.Typename):
+        return volatiles.involves(n.type)
+    return isinstance(n, c_ast.ID) and id(n) not in names and volatiles.named(n.name)
 
 
 def clash(a, b):
@@ -111,7 +123,7 @@ class Types:
         tree = self.local.get(name)
         if tree is None:
             tree = self.outer.get(name)
-            if not isinstance(tree, c_ast.TypeDecl) or "volatile" in tree.quals:
+            if not isinstance(tree, c_ast.TypeDecl) or volatiles.involves(tree):
                 return None
         return type_of(tree, bits)
 
@@ -124,7 +136,7 @@ class Types:
                 return None
             base = base.left
         tree = self.outer.get(base.name) if isinstance(base, c_ast.ID) else None
-        if not isinstance(tree, c_ast.ArrayDecl) or "volatile" in tree.type.quals:
+        if not isinstance(tree, c_ast.ArrayDecl) or volatiles.involves(tree):
             return None
         return type_of(tree.type, bits)
 
@@ -290,12 +302,10 @@ class Folder:  # pylint: disable=too-few-public-methods
         mine = facts(st.rvalue, self.local, arrays=self.arrays)
         if d is None or mine.stores or v in mine.reads or q.commas(st.rvalue):
             return None
+        if volatiles.named(v, self.types.local) or volatiles.touches(st.rvalue):
+            return None
         readers = _reach_reads(graph, d, graph.mask((v,)))
-        found = (
-            _use_of(items, graph, readers[0])
-            if len(readers) == 1 and not volatile(st.rvalue)
-            else None
-        )
+        found = _use_of(items, graph, readers[0]) if len(readers) == 1 else None
         if found is None:
             return None
         reads = occurrences(found[2], v)
@@ -331,7 +341,7 @@ class Folder:  # pylint: disable=too-few-public-methods
             if e is not None and (
                 clash(mine, facts(e, self.local, arrays=self.arrays))
                 or graph.store[n] & bit
-                or (mine.memory and volatile(e))
+                or (mine.memory and volatiles.touches(e))
             ):
                 return False
         return True
@@ -481,14 +491,6 @@ def ancestors(e, target):
         return False
 
     return path if down(e) else []
-
-
-def volatile(e):
-    """Whether expression ``e`` spells a ``volatile`` type (a cast or compound literal)."""
-    return any(
-        isinstance(n, (c_ast.TypeDecl, c_ast.PtrDecl)) and "volatile" in (n.quals or ())
-        for n in q.walk(e)
-    )
 
 
 def _nodes(e):

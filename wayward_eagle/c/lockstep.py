@@ -9,6 +9,7 @@ from typing import NamedTuple
 from pycparser import c_ast
 
 from . import query as q
+from . import volatiles
 from .ints import MODELS, constant, type_of, value
 from .refine import (
     INT,
@@ -127,6 +128,8 @@ def _counters(lst, i, types):
     for s in st.next.exprs:
         w = q.variable(q.stored(s))
         if w is None or w.name in out or not step_of(s, w.name) or q.reads(s) - {w.name}:
+            return None
+        if volatiles.named(w.name, types):
             return None
         at = None if w.name == v else _init(lst[:i], w.name, own)
         if at is None and w.name != v:

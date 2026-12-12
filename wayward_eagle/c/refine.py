@@ -10,6 +10,7 @@ from typing import NamedTuple
 from pycparser import c_ast
 
 from . import query as q
+from . import volatiles
 from .listflow import Graph, true
 from .ints import MODELS, Int, constant, promoted, type_of, value
 from .stmt import (
@@ -189,7 +190,9 @@ def step_of(e, v):
 def _init(before, v, own):
     """The index in ``before`` of ``v = e;``, the last statement mentioning ``v``, when it
     may move past those after it: none a label or leaving, and, when there are any, ``e``
-    reads only variables of ``own`` that they do not store."""
+    reads only variables of ``own`` that they do not store; ``v`` not volatile."""
+    if volatiles.named(v):
+        return None
     for j in range(len(before) - 1, -1, -1):
         st, rest = before[j], before[j + 1 :]
         if v not in names_in([st]):
@@ -298,8 +301,8 @@ def _memory(e, own):
 
 def _hoistable(st, conds, own, switch):
     """Whether ``st`` may run before conditions ``conds``: they have no effect, ``st`` stores
-    no variable they read, and when they read more than the variables ``own``, ``st``
-    stores only those and calls nothing."""
+    no variable they read, and when they read more than the variables ``own`` (a volatile
+    one counting as more), ``st`` stores only those, calls nothing and touches no volatile."""
     if isinstance(st, (c_ast.Label, c_ast.EmptyStatement)) or is_fallthrough(st) or labels([st]):
         return False
     if switch and (isinstance(st, c_ast.Break) or jumps_out([st], c_ast.Break)):
@@ -308,10 +311,10 @@ def _hoistable(st, conds, own, switch):
         return False
     if writes([st]) & set().union(*map(q.reads, conds)):
         return False
-    if any(_memory(c, own) for c in conds):
+    if any(_memory(c, own) or volatiles.touches(c) for c in conds):
         nodes = list(q.walk(st))
         stores = [q.stored(n) for n in nodes if q.stored(n) is not None]
-        calls = any(isinstance(n, c_ast.FuncCall) for n in nodes)
+        calls = any(isinstance(n, c_ast.FuncCall) for n in nodes) or volatiles.touches(st)
         return not calls and all(isinstance(s, c_ast.ID) and s.name in own for s in stores)
     return True
 

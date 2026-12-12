@@ -7,6 +7,7 @@ from __future__ import annotations
 from pycparser import c_ast
 
 from . import query as q
+from . import volatiles
 from .ints import MODELS, Int, constant, promoted, type_of, value
 from .stmt import (
     args_dropped,
@@ -61,10 +62,13 @@ def exposed(e):
 
 def copy_of(e):
     """``(v, u)`` when expression ``e`` is the copy ``v = u`` of a variable ``u`` (a name)
-    or of an integer constant ``u`` (its value, the same with either ``int``) to ``v``."""
+    or of an integer constant ``u`` (its value, the same with either ``int``) to ``v``,
+    neither volatile."""
     if not (isinstance(e, c_ast.Assignment) and e.op == "=" and isinstance(e.lvalue, c_ast.ID)):
         return None
     v, rhs = e.lvalue.name, e.rvalue
+    if volatiles.touches(e):
+        return None
     if isinstance(rhs, c_ast.ID):
         return (v, rhs.name) if rhs.name != v else None
     if q.reads(rhs):
@@ -300,15 +304,18 @@ def reachable(items, stops=None):
 
 
 def unstored(items, local, stops=None, outer=None):
-    """``items`` without each store ``v = e;`` to a variable of ``local`` dead after it: gone
-    when ``e`` is computed from variables, constants and elements of arrays ``outer`` (the
-    file-scope declarators) declares, none ``volatile``; ``e;`` when it calls or stores."""
+    """``items`` without each store ``v = e;`` to a variable of ``local``, not volatile, dead
+    after it: gone when ``e`` is computed from variables, constants and elements of arrays
+    ``outer`` (the file-scope declarators) declares, none volatile; ``e;`` when it calls or
+    stores."""
 
     def once(items):
         graph, new = Graph(items, stops), {}
         for lst, i, st in positions(items):
-            if assigned(st) in local and st.lvalue.name not in graph.live_out(
-                graph.at[(id(lst), i)]
+            if (
+                assigned(st) in local
+                and not volatiles.named(st.lvalue.name)
+                and st.lvalue.name not in graph.live_out(graph.at[(id(lst), i)])
             ):
                 if _reads_only(st.rvalue, outer or {}):
                     new[(id(lst), i)] = []
@@ -321,14 +328,13 @@ def unstored(items, local, stops=None, outer=None):
 
 def _reads_only(e, outer):
     """Whether ``e`` is computed from variables, constants and elements of the arrays
-    ``outer`` declares, none ``volatile``."""
+    ``outer`` declares, none volatile."""
+    if volatiles.touches(e, outer):
+        return False
     for n in q.walk(e):
         if isinstance(n, c_ast.ArrayRef):
             t = outer.get(n.name.name) if isinstance(n.name, c_ast.ID) else None
-            quiet = isinstance(t, c_ast.ArrayDecl) and not any(
-                "volatile" in (getattr(x, "quals", None) or ()) for x in q.walk(t)
-            )
-            if not quiet:
+            if not isinstance(t, c_ast.ArrayDecl):
                 return False
         elif not (isinstance(n, PURE) or (isinstance(n, c_ast.UnaryOp) and n.op in "-+~!")):
             return False

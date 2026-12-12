@@ -12,6 +12,7 @@ from itertools import count
 from pycparser import c_ast
 
 from . import query as q
+from . import volatiles
 
 LOOPS = q.LOOPS
 LABELS = (c_ast.Case, c_ast.Default)
@@ -458,8 +459,9 @@ PURE = (
 
 
 def pure(e):
-    """Whether expression ``e`` is computed from variables and constants alone."""
-    return all(
+    """Whether expression ``e`` is computed from variables and constants alone, none
+    volatile."""
+    return not volatiles.touches(e) and all(
         isinstance(n, PURE) or (isinstance(n, c_ast.UnaryOp) and n.op in "-+~!") for n in q.walk(e)
     )
 

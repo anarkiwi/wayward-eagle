@@ -12,7 +12,8 @@ from functools import reduce
 from pycparser import c_ast
 
 from . import query as q
-from .fold import clash, facts, volatile
+from . import volatiles
+from .fold import clash, facts
 from .refine import infinite
 from .stmt import (
     block,
@@ -113,7 +114,7 @@ class _Joiner:  # pylint: disable=too-few-public-methods
         mine = facts(cond, self.local, arrays=self.arrays)
         arms = [block(st.iftrue), block(st.iffalse)]
         after = facts(braced([*arms[0], *arms[1]]), self.local, arrays=self.arrays)
-        if pure and (mine.effect or mine.stores or volatile(cond) or clash(mine, after)):
+        if pure and (mine.effect or mine.stores or volatiles.touches(cond) or clash(mine, after)):
             raise _Held
         out = [[cond, *p] for p in self._ends(arms[0], name, pure)]
         return out + [[negate(cond), *p] for p in self._ends(arms[1], name, pure)]

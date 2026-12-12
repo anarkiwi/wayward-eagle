@@ -8,6 +8,7 @@ import copy
 
 from pycparser import c_ast
 
+from . import volatiles
 from .argue import same_type
 from .ints import MODELS, literal, type_of
 from .stmt import children, rebuild
@@ -23,6 +24,8 @@ def returned(items, types, ret):
     last = items[-1]
     if not (isinstance(last, c_ast.Return) and isinstance(last.expr, c_ast.ID)):
         return items
+    if volatiles.named(last.expr.name, types):
+        return items
     conv = _conversion(types.get(last.expr.name), ret)
     if conv is None:
         return items
@@ -34,8 +37,8 @@ def _conversion(tree, ret):
     """A function giving a value stored to a variable of type tree ``tree`` as returning that
     variable from a function returning ``ret`` gives it: the value itself when the types are
     one, else cast to ``tree``'s named type (bare when a literal it holds); None when ``tree``
-    is unknown, ``volatile`` or names no type."""
-    if not isinstance(tree, c_ast.TypeDecl) or "volatile" in (tree.quals or ()):
+    is unknown or names no type."""
+    if not isinstance(tree, c_ast.TypeDecl):
         return None
     if same_type(tree, ret):
         return lambda e: e

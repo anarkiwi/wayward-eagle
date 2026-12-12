@@ -10,6 +10,7 @@ from collections import Counter
 from pycparser import c_ast
 
 from . import query as q
+from . import volatiles
 from .stmt import args_dropped, pure, settled
 
 
@@ -26,7 +27,9 @@ def derivable(items, params):
         if any(isinstance(n, (c_ast.Label, c_ast.Goto)) for n in q.walk(st)):
             break
         v = q.variable(st.lvalue) if isinstance(st, c_ast.Assignment) else None
-        if v is not None and st.op == "=" and stores[v.name] == 1 and v.name not in params:
+        if v is None or volatiles.named(v.name) or volatiles.touches(st.rvalue):
+            continue
+        if st.op == "=" and stores[v.name] == 1 and v.name not in params:
             if pure(st.rvalue) and q.reads(st.rvalue) <= sources:
                 out[v.name] = st.rvalue
     return out

@@ -1,12 +1,20 @@
 """Shared helpers: C function bodies parsed by clang in the reducer's statement-list form,
 and C programs built with the pinned zig and run, to compare what they print."""
 
+import importlib.util
+import os
+import pathlib
 import subprocess
 
 import pytest
 
 from wayward_eagle.c import front, printer as render, stmt
 from wayward_eagle.c import reduce as r
+
+TOOLS = pathlib.Path(__file__).resolve().parents[1] / "tools"
+_SPEC = importlib.util.spec_from_file_location("volatile_trace", TOOLS / "volatile_trace.py")
+TRACER = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(TRACER)
 
 HEAD = (
     "typedef unsigned char uint8_t; typedef signed char int8_t;\n"
@@ -102,6 +110,20 @@ def run(path, src):
     return subprocess.run([str(exe)], check=True, capture_output=True, text=True).stdout
 
 
+def trace(path, src):
+    """The volatile accesses C program ``src``, written to ``path``, makes, built at ``-O0``
+    with each one logged (``tools/volatile_trace.py``): their number, hash and first ones."""
+    path.write_text(src, encoding="utf-8")
+    ll, exe, out = (path.with_suffix(x) for x in (".ll", "", ".trace"))
+    zig = [str(front.ZIG / "zig"), "cc", "-target", "native-linux-musl", "-w", "-O0"]
+    subprocess.run([*zig, "-S", "-emit-llvm", str(path), "-o", str(ll)], check=True)
+    ll.write_text(TRACER.instrument(ll.read_text("utf-8")), "utf-8")
+    subprocess.run([*zig, str(ll), str(TOOLS / "volatile_trace.c"), "-o", str(exe)], check=True)
+    env = {**os.environ, "VOLATILE_TRACE": str(out)}
+    subprocess.run([str(exe)], check=True, capture_output=True, env=env)
+    return out.read_text("utf-8")
+
+
 def strict(path, src):
     """The diagnostics of compiling C ``src``, written to ``path``, alone with zig's clang
     under ``-std=c99 -Wall -Wextra -Werror``: empty when it compiles."""
@@ -120,6 +142,16 @@ def behaves(tmp_path, src, call="f()"):
     path.write_text(text, encoding="utf-8")
     got = r.reduce_unit(front.load(path), functions={"f"})
     assert run(tmp_path / "reduced.c", got) == run(path, text)
+    return got
+
+
+def steady(tmp_path, src, call="f()"):
+    """:func:`behaves`'s reduced C of ``src``, asserting too that it makes the volatile
+    accesses ``src`` does, in order and with the same values (:func:`trace`)."""
+    got = behaves(tmp_path, src, call)
+    text = HEAD + src + "\n" + DRIVER.replace("RUN", call)
+    want = trace(tmp_path / "vorig.c", text)
+    assert trace(tmp_path / "vreduced.c", got) == want, got
     return got
 
 

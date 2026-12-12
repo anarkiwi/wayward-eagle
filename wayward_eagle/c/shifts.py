@@ -10,6 +10,7 @@ from functools import cache
 from pycparser import c_ast, c_parser
 
 from . import query as q
+from . import volatiles
 from .ints import MODELS, Int, truth, type_of, value
 from .stmt import block, braced, exprs_replaced, guarded, writes
 
@@ -59,7 +60,7 @@ def _sign(cond, types):
     if len(read) != 1 or q.calls(cond) or q.writes(cond):
         return None
     v = read[0]
-    if any(type_of(types.get(v), b) != BYTE for b in MODELS):
+    if volatiles.named(v, types) or any(type_of(types.get(v), b) != BYTE for b in MODELS):
         return None
     got = truth(cond, v, BYTE, range(256))
     top = [x >= 0x80 for x in range(256)]

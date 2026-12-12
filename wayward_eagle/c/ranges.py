@@ -6,6 +6,7 @@ from __future__ import annotations
 from pycparser import c_ast
 
 from . import query as q
+from . import volatiles
 from .ints import COMPARE, MODELS, constant, truth, type_of
 from .refine import bound, literals
 from .stmt import block, braced, guarded, labels, nested, writes
@@ -53,7 +54,7 @@ def _byte(cond, types, taken):
     v = next(iter(read))
     tree = types.get(v)
     got = {type_of(tree, b) for b in MODELS}
-    if v in taken or len(got) != 1 or "volatile" in (getattr(tree, "quals", None) or ()):
+    if v in taken or len(got) != 1 or volatiles.named(v, types):
         return None
     t = got.pop()
     return (v, t) if t is not None and t.bits == 8 else None

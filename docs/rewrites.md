@@ -6,6 +6,14 @@ named apart from `taken` and every name `fd` mentions, the original last (`reduc
 `wayward-eagle reduce` do this for every function of a file, taking the file's names; see
 [the C layer](c.md#reducing)).
 
+Every access to a volatile object is behaviour (C11 5.1.2.3p6), so no rewrite drops, adds,
+merges or reorders one (`wayward_eagle.c.volatiles`). A variable is volatile when its type
+spells `volatile` anywhere (the object, an element, a pointee), names a typedef or a
+`struct`/`union` that does, or, from `reduce_unit`, clang's type of it does; such a variable
+is never folded, propagated, dropped as a dead store, retyped or counted anew, never passed to
+or returned from a piece, and an expression reading one is no *pure* expression (computed from
+variables and constants alone) and has an effect, which nothing is moved across.
+
 `cost(items, depth)` counts SonarSource's rules: an `if`, loop or `switch` one plus its depth,
 an `else if`, an `else` and a `goto` one. A function is
 
@@ -21,7 +29,7 @@ an `else if`, an `else` and a `goto` one. A function is
 | `tails` | a function returning nothing, from its last top-level label back, each label nothing after it jumps back before | a function of the statements to the next label (`SECTION_LABEL`), taking the variables live into it; each goto to it its call and a return |
 | `flattened` | an `if` whose `else` ends in a jump and whose `then` does not, where that costs less | tested the other way, the jumping arm first |
 | `ending` (`guarded`, loop bodies) | a function's or loop body's last `if`, or one whose arm leaves before the rest | one arm leaves first by `return` or `continue`, the other after it at the outer level, wherever that costs less once the moved statements end the level in turn |
-| `extracted` | a function above `THRESHOLD` (25, SonarQube's default for C), or longer than `SIZE` statements (60: about one printed page, rule 4 of Holzmann's *Power of Ten*) | while above either, the nested block whose extraction saves the most, its call site counted, becomes a function (`PIECE_xK`) taking the variables live into it that the rest of the function mentions: one leaving by one kind of exit (`return`, `break`, `continue`) returns whether it took it and its call is tested (`if (f(..)) return;`), or, when every path through it leaves by that exit (or ends in a call that never returns), returns nothing and its call is followed by the exit (`f(..); return;`), one leaving by several returns a code its call stores in `PIECE_xK_k` and tests per exit, and one setting one variable live wherever control goes on leaving it returns it (`v = f(..);`, taking `v` too when a path through it leaves `v` unset). A block a goto outside enters, that falls into the next case, that returns from a function returning a value, or that both leaves early and sets a variable live after it, stays. | In a piece returning exit codes, a block every path of which returns is extracted to `return f(..);` returning the same codes, and a block returning constants on some paths takes each as an exit of its own (`if (f(..)) return c;`).
+| `extracted` | (no piece taking or returning a volatile variable; `sections` and `tails` neither cut where a piece would take one) a function above `THRESHOLD` (25, SonarQube's default for C), or longer than `SIZE` statements (60: about one printed page, rule 4 of Holzmann's *Power of Ten*) | while above either, the nested block whose extraction saves the most, its call site counted, becomes a function (`PIECE_xK`) taking the variables live into it that the rest of the function mentions: one leaving by one kind of exit (`return`, `break`, `continue`) returns whether it took it and its call is tested (`if (f(..)) return;`), or, when every path through it leaves by that exit (or ends in a call that never returns), returns nothing and its call is followed by the exit (`f(..); return;`), one leaving by several returns a code its call stores in `PIECE_xK_k` and tests per exit, and one setting one variable live wherever control goes on leaving it returns it (`v = f(..);`, taking `v` too when a path through it leaves `v` unset). A block a goto outside enters, that falls into the next case, that returns from a function returning a value, or that both leaves early and sets a variable live after it, stays. | In a piece returning exit codes, a block every path of which returns is extracted to `return f(..);` returning the same codes, and a block returning constants on some paths takes each as an exit of its own (`if (f(..)) return c;`).
 
 3. finished: each piece refined again (without widening), then copies propagated,
    single-use temporaries folded, dead stores and unreached statements dropped, trailing jumps trimmed, and parameters pruned
@@ -35,13 +43,13 @@ Every rewrite of step 2 lowers the cost, so each terminates.
 
 | Rewrite | Applies to | Result |
 |---|---|---|
-| `common` | the same statement (structurally) leading or ending every arm of an `if`/`else if`/`else` chain ending in `else`, or of a `switch` with a `default` (a `switch` arm's trailing `break` aside), the arms not all alike; never a label, an empty statement or a fall into the next case | leading: moved before it when the conditions store nothing, hold no comma and call nothing, the statement stores no variable they read, and, when they read more than the function's own variables (parameters and locals: a global, an array, a member, a dereference, a call), it stores only those and calls nothing; in a `switch`, not a `break` nor one holding a `break` of it. Ending: moved after it; in a `switch`, only when no arm leaves it by an inner `break` or falls into the next. A lone `if` left with an empty first arm tests the other way. |
+| `common` | the same statement (structurally) leading or ending every arm of an `if`/`else if`/`else` chain ending in `else`, or of a `switch` with a `default` (a `switch` arm's trailing `break` aside), the arms not all alike; never a label, an empty statement or a fall into the next case | leading: moved before it when the conditions store nothing, hold no comma and call nothing, the statement stores no variable they read, and, when they read more than the function's own variables (parameters and locals: a global, an array, a member, a dereference, a call), it stores only those and calls nothing; in a `switch`, not a `break` nor one holding a `break` of it; when a condition reads a volatile, the statement touches none. Ending: moved after it; in a `switch`, only when no arm leaves it by an inner `break` or falls into the next. A lone `if` left with an empty first arm tests the other way. |
 | `_jumped` | an `if` with no `else` whose then arm ends in a jump, the statements after it in its list taken as its other arm | the statements leading both (the jump never) moved before it, under `common`'s conditions for a leading statement | Neither it nor `common` moves a statement before the `if` where that puts it right after a statement it already follows elsewhere in the function (a repeated sequence).
 | `sequenced` | an infinite loop (`for (;;)`, `while (1)`) whose body is `A; if (c) { S; continue; } T`, with `T` always leaving the loop by `break` or `return`, no `continue` of it in `T`, no `break` of it in `A` or `S`, and no label or goto in the loop, where that costs less | `for (;;) { A; if (!c) break; S }` then `T`, each `break` of the loop ending `T` (or an arm of an `if` ending it) dropped; an `if` before `T`'s end with one arm ending in `break` and the other going on to statements that leave by `return`, tested for that other arm first, holding the rest |
 | `shaped` | a loop whose condition stores or holds a comma | `for (;;)` evaluating it in statements: a comma's operands in turn, `a && b` as `if (!a) break;` then `b`; for a `do` loop, at the end and only with no `continue` |
 | | an infinite loop whose body starts with `if (c) break;` | `while (!c)` (a `for` with an init or step keeps them and tests `!c`) |
 | | an infinite loop, no init or step, whose body ends with `if (c) break;` and holds no `continue` of it | `do ... while (!c);` |
-| `counted` | `while (c)` with a variable `v` that `c` reads and does not store (dewolf's rules, relaxed from DREAM++'s): the last statement before the loop mentioning `v` is `v = e;`, `e` not reading `v`; the statements between hold no label and no jump out, and, when there are any, `e` reads only the function's own variables, none of which they store; one statement storing `v` alone (`v = ..`, `v op= ..`, `++v`) ends every path of the body that continues (past its end, through the arms of an `if` ending it, or before each `continue`); the body stores `v` nowhere else; no label or goto in the loop | `for (v = e; c; step)`, the step dropped from the body |
+| `counted` | `while (c)` with a variable `v` that `c` reads and does not store (dewolf's rules, relaxed from DREAM++'s): the last statement before the loop mentioning `v` is `v = e;`, `e` not reading `v`; the statements between hold no label and no jump out, and, when there are any, `e` reads only the function's own variables, none of which they store; one statement storing `v` alone (`v = ..`, `v op= ..`, `++v`) ends every path of the body that continues (past its end, through the arms of an `if` ending it, or before each `continue`); the body stores `v` nowhere else; no label or goto in the loop; `v` not volatile | `for (v = e; c; step)`, the step dropped from the body |
 
 `refine.Rotation` then makes each loop testing its exit before the steps ending its body a
 `for` testing at the head:
@@ -51,7 +59,7 @@ Every rewrite of step 2 lowers the cost, so each terminates.
   `S` one or more statements each storing one variable a value of variables and constants;
 - `x` reads exactly one variable `v` and constants; one statement of `S` stores `v`, from `v`
   and constants; `B` does not store `v`; the last statement before the loop mentioning `v`
-  sets it as `counted` requires, to a constant; the other variables `S` stores are dead
+  sets it as `counted` requires, to a constant (so `v` is not volatile); the other variables `S` stores are dead
   after the loop; no label or goto in the loop;
 - `v` live after the loop: allowed only when no `break` of the loop is in `B`, and `v = last;`
   follows the loop.
@@ -119,7 +127,7 @@ A whole function is prepared and finished thus:
 variable its condition reads alone; each of two or more steps stores one variable from itself
 and constants; the body stores and addresses none of them; each other counter's last mention
 before the loop sets it to a constant (`counted`'s rule). Every counter's type promotes to
-`int` in both models. The body's run count comes from the condition's counter as above, and
+`int` in both models; none is volatile. The body's run count comes from the condition's counter as above, and
 each counter's values over those runs are evaluated in both models, which must agree. A
 counter `u` stepping by one with distinct values is the loop's counter; each other one dead
 after the loop whose values are `a + b * u` over the runs (`b` from the first two) is read as
@@ -139,13 +147,13 @@ Over each piece's control flow graph (`wayward_eagle.c.listflow`: a node per exp
 evaluated, a call to a `noreturn` function ending its path; liveness, available copies,
 reachability):
 
-- a copy `v = u`, `u` a variable of `v`'s type or an integer literal whose value `v`'s type
+- a copy `v = u`, neither volatile, `u` a variable of `v`'s type or an integer literal whose value `v`'s type
   holds and which promotes to `int` in both models, is read in place of `v` wherever it is
   available (on every path the last store to `v` is that copy and `u` is not stored since),
   when it is available at every read of `v` it reaches and no such read is in an expression
   storing `u`, or storing `v` other than as `v = ..` not storing it again;
 - *single-use temporaries folded* (`wayward_eagle.c.fold`, dewolf's expression propagation):
-  a store `v = e;` (a statement) to a local is dropped and `e` read in place of `v` at the
+  a store `v = e;` (a statement) to a local, not volatile, is dropped and `e` read in place of `v` at the
   one read of `v` it reaches, when
   - `e` stores nothing, holds no comma, does not read `v` and touches nothing `volatile`;
   - that read is reached by no other store to `v` and not from the entry without it, and
@@ -170,13 +178,13 @@ reachability):
 - *stores into tail calls* (`wayward_eagle.c.argue`): `v = e;` right before a call nothing
   runs after (a `return;` follows it, or it ends a function returning nothing) that takes the
   local `v` alone as one argument and reads it nowhere else, the parameter being of `v`'s
-  type, is dropped and the call takes `e` there; neither `e` nor the other arguments may
+  type (its qualifiers too), `v` not volatile, is dropped and the call takes `e` there; neither `e` nor the other arguments may
   have an effect or touch anything `volatile` (`e` may read `v`: the value it had);
 - *arithmetic shifts* (`wayward_eagle.c.shifts`): under an `if` whose condition reads one
   `uint8_t` variable `x` alone and holds exactly when its top bit is set (or exactly when it
   is clear), checked over all 256 values in both models, with `x` stored in neither arm and
   never addressed, the negative arm's `(x >> n) ^ M` or `(x >> n) | M` (`n` from 1 to 7, `M`
-  the top `n` bits) is `asr8(x, n)`, and then so is the other arm's `x >> n`. An arm ending in
+  the top `n` bits) is `asr8(x, n)`, `x` not volatile, and then so is the other arm's `x >> n`. An arm ending in
   a jump with no `else` has the statements after the `if` as its other arm. `HELPERS` holds
   `asr8`'s definition (the 6502's `EOR #$FF; LSR; EOR #$FF`) and `helpers(functions)` names
   those a function's pieces call; `reduce_function` returns their definitions (`is_helper`)
@@ -209,7 +217,7 @@ reachability):
   holding all their labels in order (`case 3: case 4: { break; }`);
 - *carry chains as sums* (`wayward_eagle.c.carry`, unless `carries=False`), in each piece after
   it is finished, then temporaries folded again; each over locals typed `uint8_t` that one
-  piece alone mentions and none takes, and kept only where it lowers the piece's cognitive
+  piece alone mentions and none takes, none volatile, and kept only where it lowers the piece's cognitive
   complexity, else its statements, else its nodes:
   - a byte sum `x = a + b;` (the one store to `x`, no read before it; `a`, `b` bytes in both
     data models, by the ranges folding uses) whose carry is recomputed, `x < a` or `x < b`
@@ -224,8 +232,8 @@ reachability):
   - `(uint16_t)(((uint16_t)H << 8 | L) + ((uint16_t)T << 8 | C)) >> 8` of bytes, with no
     effect, where its context converts it or needs only its value, becomes
     `(uint8_t)(H + T + (L + C > 0xFF))`, uncast where that context converts to a byte;
-- a store to a local dead after it goes when its value is computed from variables and
-  constants alone, and becomes its value as a statement when that calls or stores;
+- a store to a local, not volatile, dead after it goes when its value is computed from
+  variables and constants alone, none volatile, and becomes its value as a statement when that calls or stores;
 - statements control never reaches go;
 - a `return;` ending a function returning nothing, or ending each arm of an `if` ending it,
   goes, as does a `continue;` ending a loop body or the arms of an `if` ending it; an `if`
@@ -233,7 +241,7 @@ reachability):
 - *joins called* (`joined`): a status piece returning only "go on" (0) or "return" (1),
   tested by one site its caller (returning nothing) reaches through `if` arms, runs what
   follows the site to its caller's end in place of each `return 0` and returns nothing; its
-  site is the call and a return, and the join's live variables become its parameters, until
+  site is the call and a return, and the join's live variables (none volatile) become its parameters, until
   no piece is left so; a join holding code (a statement other than a jump, a return of a
   variable or constant, or a call of variables and constants) that would then be in two
   places (two `return 0`, or code after the site's own list its caller keeps for other
@@ -277,7 +285,7 @@ reachability):
   both its gotos and its total cognitive complexity and adds no piece returning exit codes;
 - *derived parameters* (`wayward_eagle.c.derive`): a local the function stores once, by a
   top-level `v = e;` before any statement holding a `goto` or a label, `e` arithmetic
-  (`stmt.pure`: no call, no memory access) of parameters it never stores, is set at the start
+  (`stmt.pure`: no call, no memory access, nothing volatile) of parameters it never stores, `v` not volatile, is set at the start
   of each `static` piece taking it beside every parameter `e` reads, and no longer passed;
   the caller drops its own `v = e;` once nothing in it reads `v`. So `v2 = 7 * a;` beside `a`
   makes `f_x1(a, v2)` `f_x1(a)` starting `uint8_t v2 = 7 * a;`;
