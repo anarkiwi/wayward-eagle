@@ -12,6 +12,7 @@ from typing import Callable, NamedTuple
 from pycparser import c_ast
 
 from . import query as q
+from . import volatiles
 from .listflow import Graph
 from .stmt import (
     always,
@@ -213,6 +214,8 @@ def _extraction(  # pylint: disable=too-many-arguments,too-many-positional-argum
     if taken is not None:
         body, ret = voided(body), None
     inputs = _inputs(body, rest, fn)
+    if volatiles.passes([*inputs, *outs]):
+        return None
     site, piece = call(xname, inputs), Piece(xname, inputs, body, ret)
     if outs:
         got, tmp = [c_ast.Assignment("=", c_ast.ID(ret), site)], None
@@ -241,6 +244,8 @@ def _passed(xname, chunk, rest, fn):
     """The extraction of ``chunk`` of a function returning exit codes, every path of which
     returns one: ``return xname(..);``, the piece returning the same codes."""
     inputs = _inputs(chunk, rest, fn)
+    if volatiles.passes(inputs):
+        return None
     piece = Piece(xname, inputs, copy.deepcopy(chunk), STATUS)
     return [c_ast.Return(call(xname, inputs))], piece, None
 

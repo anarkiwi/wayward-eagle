@@ -9,6 +9,7 @@ import copy
 from pycparser import c_ast
 
 from . import query as q
+from . import volatiles
 from .fold import Folder, Site, Types, alike, ancestors, converted, facts, occurrences
 from .fold import valued
 from .ints import MODELS, type_of
@@ -368,7 +369,7 @@ def carried(items, types, eligible, typed=(None, None), stops=None):
     """``items`` with each add-with-carry chain rewritten (:class:`Carrier`; ``typed`` the
     type tree the function returns and ``outer``) where that lowers :func:`_score`, and the
     variables widened; each widening kept only where leaving it out scores worse."""
-    eligible = set(eligible)
+    eligible = {v for v in eligible if not volatiles.named(v, types)}
     best = _run(items, types, eligible, typed, stops)
     for v in sorted(best[2]):
         if v in best[2]:

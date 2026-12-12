@@ -9,7 +9,7 @@ from __future__ import annotations
 from pycparser import c_ast
 
 from . import query as q
-from .fold import volatile
+from . import volatiles
 from .ints import MODELS, type_of
 from .listflow import Graph, copy_of
 from .stmt import braced, children, rebuild, settled
@@ -17,11 +17,13 @@ from .stmt import braced, children, rebuild, settled
 
 def _type(name, types, outer):
     """The type tree of variable ``name``: a local's of ``types``, or a file-scope one's of
-    ``outer`` when it spells no ``volatile`` and is a scalar; else None."""
+    ``outer`` when it is a scalar; else None, and None for a volatile one."""
+    if volatiles.named(name, types, outer):
+        return None
     if name in types:
         return types[name]
     t = outer.get(name)
-    if not isinstance(t, c_ast.TypeDecl) or volatile(t):
+    if not isinstance(t, c_ast.TypeDecl):
         return None
     return t
 

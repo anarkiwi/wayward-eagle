@@ -32,7 +32,9 @@ machine makes them. `tools/volatile_trace.py` rewrites each into a call that log
 type and value through the runtime `tools/volatile_trace.c` (pointer values and addresses are
 not logged), which writes the number of accesses, their hash and the first 256 to the file
 `$VOLATILE_TRACE` at exit. A seed is `volatile-differs` when checksums match but traces do not;
-a seed with no local made volatile is skipped.
+a seed with no local made volatile is skipped. `tools/volatile_triage.py OUT/<seed>...` (in the same
+image) reduces each function of a failing seed alone and names those whose reduction changes
+the trace.
 
 CI runs seeds 1 to 500 on every pull request and push, and 2000 fresh seeds weekly, both
 without and with `--volatile`;

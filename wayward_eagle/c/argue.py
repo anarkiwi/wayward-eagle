@@ -6,7 +6,8 @@ from __future__ import annotations
 from pycparser import c_ast
 
 from . import query as q
-from .fold import facts, volatile
+from . import volatiles
+from .fold import facts
 from .stmt import positions, settled, swap
 
 
@@ -46,7 +47,7 @@ def _fold(st, call, types, outer):
         return None
     v, args = st.lvalue.name, q.arguments(call)
     spots = [i for i, a in enumerate(args) if isinstance(a, c_ast.ID) and a.name == v]
-    if v not in types or len(spots) != 1 or q.callee(call) is None:
+    if v not in types or len(spots) != 1 or q.callee(call) is None or volatiles.named(v, types):
         return None
     i = spots[0]
     others = args[:i] + args[i + 1 :]
@@ -56,7 +57,7 @@ def _fold(st, call, types, outer):
         return None
     for e in [st.rvalue, *others]:
         got = facts(e, set(types))
-        if got.effect or got.stores or q.commas(e) or volatile(e):
+        if got.effect or got.stores or q.commas(e) or volatiles.touches(e):
             return None
     return c_ast.FuncCall(
         call.name, c_ast.ExprList([*args[:i], st.rvalue, *args[i + 1 :]]), call.coord
@@ -72,8 +73,11 @@ def _param(decl, i):
 
 
 def same_type(a, b):
-    """Whether type trees ``a`` and ``b`` both name one plain type, the same."""
+    """Whether type trees ``a`` and ``b`` both name one plain type, the same, with the same
+    qualifiers."""
     if not (isinstance(a, c_ast.TypeDecl) and isinstance(b, c_ast.TypeDecl)):
+        return False
+    if sorted(a.quals or ()) != sorted(b.quals or ()):
         return False
     names = [getattr(t.type, "names", None) for t in (a, b)]
     return names[0] is not None and names[0] == names[1]

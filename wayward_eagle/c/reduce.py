@@ -12,6 +12,7 @@ from typing import Callable, NamedTuple
 from pycparser import c_ast
 
 from . import query as q
+from . import volatiles
 from .carry import carried
 from .consts import specialised
 from .derive import derivable, derived
@@ -114,6 +115,8 @@ def tails(items, local, make, stops=None):
             body = [*body, make(out[0][0], refs[out[0][0]])]
         live = names_in(body) & names_in(before) & local
         params = sorted(live & Graph(body, stops).live_in(), key=order)
+        if volatiles.passes(params):
+            return items, out
         refs[lab] = params
         out.insert(0, (lab, rest, params))
         items = before
@@ -123,7 +126,8 @@ def reduced(body, name, fn):
     """``([Piece], [section name], status variables)`` of the statements ``body`` of C
     function ``name`` (:class:`Function` ``fn``): a function returning nothing cut into
     sections (:func:`sections`, ``NAME_K``, called in turn), then each section's pieces."""
-    parts = sections(body, fn.local, fn.noreturn) if fn.void else [(None, body)]
+    cut = fn.void and not volatiles.passes(set(fn.params) & names_in(body))
+    parts = sections(body, fn.local, fn.noreturn) if cut else [(None, body)]
     pieces, temps, names = [], set(), []
     for k, (lab, items) in enumerate(parts, 1):
         sec = name if len(parts) == 1 else fresh(f"{name}_{k}", fn.taken)
@@ -143,7 +147,8 @@ def _chain(sec, items, fn):
     def make(t, ps):
         return call(fresh(f"{sec}_{t}", fn.taken), params + ps)
 
-    first, links = tails(items, fn.local, make, fn.noreturn) if fn.void else (items, [])
+    cut = fn.void and not volatiles.passes(set(params) & names_in(items))
+    first, links = tails(items, fn.local, make, fn.noreturn) if cut else (items, [])
     calls = {t: make(t, ps) for t, _, ps in links}
     seq = [(sec, params, first), *((q.callee(calls[t]), params + ps, b) for t, b, ps in links)]
     out = []
@@ -460,6 +465,7 @@ def reduce_function(
     carries=True,
     recut=True,
     name=None,
+    volatile=frozenset(),
 ):
     """``[FuncDef]`` of C function ``fd`` rewritten (:func:`reduced`): the definitions of the
     :data:`~.shifts.HELPERS` they call first, then the functions it is cut into (each
@@ -469,12 +475,16 @@ def reduce_function(
     (:func:`declarators`), which single-use temporaries are folded by; ``carries``: whether
     add-with-carry chains become sums (:mod:`~wayward_eagle.c.carry`); ``recut``: whether
     labelled pieces are cut again (:mod:`~wayward_eagle.c.recut`); ``name``: None, or a
-    callable giving a piece (``FuncDef``) of the function a name (:func:`~.naming.named`)."""
+    callable giving a piece (``FuncDef``) of the function a name (:func:`~.naming.named`);
+    ``volatile``: names whose accesses are volatile beside those its declarations and
+    ``outer`` spell so (:func:`~.volatiles.scope`), all kept as they are."""
     context = (frozenset(noreturn), status, outer, carries)
-    got = _reduce(fd, taken, context)
-    if recut:
-        got = cut_again(got, partial(_reduce, context=context), status, taken)
-    got = specialised(got, taken)
+    volatile = frozenset(volatile)
+    with volatiles.scope(volatile | volatiles.declared(fd, outer, volatile)):
+        got = _reduce(fd, taken, context)
+        if recut:
+            got = cut_again(got, partial(_reduce, context=context), status, taken)
+        got = specialised(got, taken)
     if name is not None:
         got = named(got, fd.decl.name, name, taken)
     return [definition(h) for h in helpers(got)] + got
@@ -694,6 +704,8 @@ def _join(pieces, k, fn):
         return None
     live = Graph(join, fn.noreturn).live_in() & (fn.local | set(fn.params) | set(caller.args))
     args = [*x.args, *sorted(live - set(x.args), key=order)]
+    if volatiles.passes(args):
+        return None
 
     out = list(pieces)
     out[k] = Piece(x.name, args, _rejoined(x.items, join), None)
@@ -743,7 +755,14 @@ def reduce_unit(unit, status=None, functions=None, carries=True, recut=True):
         if functions is not None and f.decl.name not in functions:
             continue
         got = reduce_function(
-            f, noreturn, status, taken - {f.decl.name}, outer, carries=carries, recut=recut
+            f,
+            noreturn,
+            status,
+            taken - {f.decl.name},
+            outer,
+            carries=carries,
+            recut=recut,
+            volatile=volatiles.unit_names(unit, f),
         )
         taken |= {g.decl.name for g in got}
         if got == [f]:

@@ -9,6 +9,7 @@ import copy
 from pycparser import c_ast
 
 from . import query as q
+from . import volatiles
 from .ints import MODELS, literal, type_of
 from .stmt import block, braced, ends_in_jump, mapped, negate, pure
 
@@ -91,7 +92,7 @@ def safe(lv, known):
     declared (``known``: ``{name: type tree}``) and none ``volatile``."""
     tree = _declared(lv, known)
     names = [n.name for n in q.walk(lv) if isinstance(n, c_ast.ID)]
-    if tree is None or any(_volatile(known.get(n)) for n in names):
+    if tree is None or any(known.get(n) is None or volatiles.named(n, known) for n in names):
         return False
     return all((t := type_of(tree, b)) is not None and not t.signed for b in MODELS)
 
@@ -114,13 +115,3 @@ def _base(lv):
     while isinstance(lv, c_ast.ArrayRef):
         lv = lv.name
     return lv.name
-
-
-def _volatile(tree):
-    """Whether type tree ``tree`` is unknown (None) or ``volatile`` anywhere in it."""
-    if tree is None:
-        return True
-    return any(
-        "volatile" in [*(getattr(n, "quals", None) or ()), *(getattr(n, "dim_quals", None) or ())]
-        for n in q.walk(tree)
-    )
