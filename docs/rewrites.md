@@ -267,8 +267,9 @@ reachability):
 
   each where the cognitive complexity, counted as printed (`else if`), does not rise;
 - *values returned from each arm* (`wayward_eagle.c.returns`): in a function returning a
-  value, a last `return v;` after an `if` every path through which stores `v` last returns
-  each stored value where it is stored;
+  value, a last `return v;` of a local `v`, not `volatile`, after an `if` every path through
+  which stores `v` last returns each stored value where it is stored, cast to `v`'s type
+  when the function returns another (a literal `v`'s type holds bare);
 - *no else after a jump*: an `if` whose then arm ends in a jump or a call to a `noreturn`
   function loses its `else`, the arm's statements following the `if`, at every depth;
 - *labelled pieces cut again* (`wayward_eagle.c.recut`, unless `recut=False`): a piece

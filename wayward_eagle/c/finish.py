@@ -47,5 +47,5 @@ def finished(items, void, types, stops=None, typed=(None, None)):
     items = rejoined(sunk(retargeted(items, types, typed[1], stops)), local, typed[1])
     items = folded(propagated(items, types, stops), types, *typed, stops)
     items = trimmed(unstored(items, local, stops, typed[1]), void)
-    items = returned(items) if not void else items
+    items = returned(items, types, typed[0]) if not void else items
     return unelsed(items, stops or (lambda _st: False))
