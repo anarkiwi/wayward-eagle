@@ -348,6 +348,21 @@ def test_declare_places_each_local_where_it_is_set(cc):
     assert "if (p) { int v1 = p;" in got and got.startswith("{ int v2;") and "int v3 = 3;" in got
 
 
+def test_a_const_local_keeps_const_only_with_its_one_store_as_initializer(cc, tmp_path):
+    """A ``const`` local whose one store initializes its declaration stays ``const``; one
+    declared apart from its store, as before a label it is read after, or stored twice, is
+    not, so the reduced program still builds and behaves the same."""
+    const = {v: c_ast.TypeDecl(None, ["const"], None, c_ast.IdentifierType(["int"])) for v in LOCAL}
+    items = cc.items("v1 = p; w(v1); v2 = q; L1:; w(v2); if (p) { v3 = 1; } else { v3 = 2; }")
+    got = cc.text(r.declare(items, const))
+    assert "const int v1 = p;" in got and got.startswith("{ int v2; int v3;")
+    twice = cc.text(r.declare(cc.items("v4 = p; w(v4); v4 = q; w(v4);"), const))
+    assert twice.startswith("{ int v4 = p;")
+    src = "void f(void) { int *const v1 = &p; const int v2 = q; "
+    src += "L1: w(*v1 + v2); if (p) { p = 0; goto L1; } }"
+    assert "const v1 = &p;" not in own(behaves(tmp_path, src))
+
+
 def test_negation_turns_comparisons_round(cc):
     """``!`` is removed, a comparison turned round, anything else negated."""
     (st,) = cc.items("if ((p < q) && !(p == 1)) { }")

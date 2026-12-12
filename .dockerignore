@@ -1,0 +1,7 @@
+out/
+build/
+dist/
+.claude/
+**/__pycache__
+*.egg-info/
+.git/

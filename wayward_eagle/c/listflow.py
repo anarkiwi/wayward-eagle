@@ -406,7 +406,7 @@ def _renamed(e, names):
     stored = q.writes(e)
     if set(names.values()) & stored:
         return None
-    top = e.lvalue.name if isinstance(e, c_ast.Assignment) and e.op == "=" else None
+    top = assigned(e)
     if (stored - {top}) & set(names) or (top in names and top in q.writes(e.rvalue)):
         return None
     return q.renamed(e, {v: constant(u) if isinstance(u, int) else u for v, u in names.items()})
