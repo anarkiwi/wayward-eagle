@@ -24,6 +24,8 @@ print(c.render(c.prototypes(pieces) + pieces))  # the static pieces first, fd's 
   blocks and hardware addresses, ...), each function's local variables (and their definitions by why
   they exist), lines and statements, and the `wayward-census`
   virtuous-cycles adapter ratchets them.
+- [Csmith check](docs/csmith.md): `tools/csmith_check.py` reduces random Csmith programs
+  in Docker and checks each still prints the same checksum.
 
 Install: `pip install wayward-eagle`. Development: `pip install -e .[dev]`, then
 `pytest -n auto --cov=wayward_eagle` (CI adds `--pysayme --pysayme-behaviour`: no code duplicating its own or its dependencies').

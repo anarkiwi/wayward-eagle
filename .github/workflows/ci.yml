@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "17 4 * * 1"
 
 jobs:
   test:
@@ -24,3 +26,36 @@ jobs:
         run: pylint wayward_eagle tests
       - name: Test
         run: pytest tests --pysayme --pysayme-behaviour -n auto --cov=wayward_eagle --cov-fail-under=85
+
+  csmith:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/csmith.Dockerfile
+          tags: wayward-eagle-csmith
+          load: true
+          cache-from: type=gha,scope=csmith
+          cache-to: type=gha,mode=max,scope=csmith
+      - name: Seeds
+        id: seeds
+        run: |
+          if [ "${{ github.event_name }}" = schedule ]; then
+            a=$(( (GITHUB_RUN_NUMBER % 1000) * 2000 + 100000 )); echo "range=$a:$((a + 2000))" >> "$GITHUB_OUTPUT"
+          else
+            echo "range=1:501" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Reduced Csmith programs keep their checksums
+        run: |
+          mkdir -p out/csmith
+          docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp \
+            -v "$PWD/out:/src/out" wayward-eagle-csmith \
+            python3 tools/csmith_check.py --seeds ${{ steps.seeds.outputs.range }} -j "$(nproc)"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: csmith-failures
+          path: out/csmith
