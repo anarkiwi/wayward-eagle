@@ -1,4 +1,4 @@
-FROM ubuntu:24.04 AS deps
+FROM ubuntu:26.04 AS deps
 ENV DEBIAN_FRONTEND=noninteractive PIP_NO_CACHE_DIR=1 PIP_BREAK_SYSTEM_PACKAGES=1
 RUN apt-get update \
     && apt-get install -y --no-install-recommends csmith libcsmith-dev clang gcc libc6-dev python3 python3-pip \
