@@ -306,6 +306,7 @@ def main(argv=None):
     ap.add_argument("--summary", action="store_true", help="summarise OUTDIR/score.json")
     ap.add_argument("--fetch", action="store_true", help="only fetch the winners")
     args = ap.parse_args(argv)
+    args.outdir = args.outdir.resolve()
     out = args.outdir / "score.json"
     if args.summary:
         summary(json.loads(out.read_text()))
