@@ -16,6 +16,7 @@ import sys
 from tqdm import tqdm
 
 from wayward_eagle.c import consts, front, reduce_unit
+from wayward_eagle.c.reduce import BYTES
 
 for _var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
     os.environ.setdefault(_var, "2")
@@ -33,7 +34,7 @@ def reduced(job):
         consts._better = lambda new, old: True  # pylint: disable=protected-access
     text = reduce_unit(front.load(path, include), carries=carries, recut=recut)
     dest = pathlib.Path(out) / pathlib.Path(path).name
-    dest.write_text(text, encoding="utf-8")
+    dest.write_text(text, encoding="utf-8", errors=BYTES)
     return str(dest)
 
 

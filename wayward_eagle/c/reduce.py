@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import contextvars
 import copy
+import re
 from collections import Counter
 from functools import partial
 from typing import Callable, NamedTuple
@@ -837,8 +838,16 @@ def _void():
 def prototypes(functions):
     """The declarations of the ``static`` functions of ``functions`` (``FuncDef``, as
     :func:`reduce_function` returns them) but the last, the function cut, and the helpers
-    (:func:`~.shifts.is_helper`), each defined before its callers."""
-    return [f.decl for f in functions[:-1] if "static" in f.decl.storage and not is_helper(f)]
+    (:func:`~.shifts.is_helper`), each defined before its callers; and the function cut's,
+    when a piece before it calls it."""
+    out = [f.decl for f in functions[:-1] if "static" in f.decl.storage and not is_helper(f)]
+    if functions and any(
+        isinstance(n, c_ast.FuncCall) and q.callee(n) == functions[-1].decl.name
+        for f in functions[:-1]
+        for n in q.walk(f.body)
+    ):
+        out.append(functions[-1].decl)
+    return out
 
 
 def _arity(fd):
@@ -846,29 +855,63 @@ def _arity(fd):
     params = fd.decl.type.args.params if fd.decl.type.args else []
     if any(isinstance(x, c_ast.EllipsisParam) for x in params):
         return None
-    return sum(not (isinstance(x, c_ast.Typename) and _is_void(x.type)) for x in params)
+    return sum(not (isinstance(x, c_ast.Typename) and q.is_void(x.type)) for x in params)
 
 
-def _is_void(typ):
-    """Whether type tree ``typ`` is plain ``void``."""
-    return isinstance(typ, c_ast.TypeDecl) and getattr(typ.type, "names", None) == ["void"]
+#: A preprocessor directive other than ``#line``: one a printed definition would lose.
+DIRECTIVE = re.compile(rb"^[ \t]*#[ \t]*(?!line\b|\d)\w", re.M)
+
+
+#: A macro definition, its name.
+MACRO = re.compile(rb"^[ \t]*#[ \t]*define[ \t]+(\w+)", re.M)
+#: The error handler :func:`reduce_unit`'s text keeps a file's bytes that are not UTF-8
+#: with: written with it too, the file is as it was.
+BYTES = "surrogateescape"
+
+
+def _utf8(text):
+    try:
+        text.decode()
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def _names(f):
+    """The identifiers definition ``f`` declares or names."""
+    out = {n.name for n in q.walk(f) if isinstance(n, c_ast.ID)}
+    return out | {n.name for n in q.walk(f) if isinstance(n, c_ast.Decl) and n.name}
+
+
+def _defined(unit):
+    """The names ``unit``'s file defines a macro of."""
+    return {m.decode() for m in MACRO.findall(unit.text)}
+
+
+def _span(unit, f, macros):
+    """``(begin, end)`` offsets of definition ``f``'s own text in ``unit``'s file: spelled
+    there in UTF-8, its begin, end and name outside macros, holding no directive but
+    ``#line``, its parameters of the types the function takes, naming nothing the file
+    defines a macro of (``macros``: printed, the name would expand); else None."""
+    info = unit.sema[f]
+    b, e, loc = info.begin, info.end, info.loc
+    if b is None or e is None or b.macro or e.macro or b.file != unit.path:
+        return None
+    if (loc is not None and loc.macro) or id(f) in unit.retyped:
+        return None
+    text = unit.text[b.offset : e.offset + e.toklen]
+    if DIRECTIVE.search(text) or not _utf8(text) or _names(f) & macros:
+        return None
+    return b.offset, e.offset + e.toklen
 
 
 def spliceable(unit):
     """The ids of the function definitions of ``unit`` whose text a reduction may replace:
-    each spelled in the file itself, its begin, end and name outside macros, sharing its text
-    with no other definition, called nowhere with other than its number of parameters and
-    each parameter of the type the function takes (an old-style definition printed with a
-    prototype would no longer take such calls, nor promoted arguments)."""
-    spans = {}
-    for f in unit.functions:
-        info = unit.sema[f]
-        b, e, loc = info.begin, info.end, info.loc
-        if b is None or e is None or b.macro or e.macro or b.file != unit.path:
-            continue
-        if (loc is not None and loc.macro) or id(f) in unit.retyped:
-            continue
-        spans[id(f)] = (b.offset, e.offset + e.toklen, f)
+    each with a :func:`_span` no other definition's overlaps, called with its number of
+    parameters (with a prototype an old-style definition would no longer take such calls,
+    nor promoted arguments)."""
+    macros = _defined(unit)
+    spans = {id(f): (*s, f) for f in unit.functions if (s := _span(unit, f, macros)) is not None}
     calls = {}
     for n in q.walk(unit.ast):
         if isinstance(n, c_ast.FuncCall) and isinstance(n.name, c_ast.ID):
@@ -887,11 +930,12 @@ def reduce_unit(unit, status=None, functions=None, carries=True, recut=True):
     """The C text of :class:`~wayward_eagle.c.Unit` ``unit`` with each function definition
     (of the names ``functions``, all when None) reduced (:func:`reduce_function`, with
     ``carries`` and ``recut``) in place, each :data:`~.shifts.HELPERS` defined with the
-    first that calls it, the rest of the file as written."""
+    first that calls it, the rest of the file as written: its bytes that are not UTF-8 are
+    held as :data:`BYTES` holds them."""
     from .printer import render  # pylint: disable=import-outside-toplevel
 
     if b"__LINE__" in unit.text:
-        return unit.text.decode()
+        return unit.text.decode(errors=BYTES)
     noreturn = {s.name for s in unit.symbols.values() if s.noreturn}
     taken = {s.name for s in unit.symbols.values() if s.function is None}
     out, at, defined = [], 0, set()
@@ -916,7 +960,7 @@ def reduce_unit(unit, status=None, functions=None, carries=True, recut=True):
             continue
         got = [g for g in got if not (is_helper(g) and g.decl.name in defined)]
         defined.update(g.decl.name for g in got if is_helper(g))
-        out.append(unit.text[at : unit.sema[f].begin.offset].decode())
+        out.append(unit.text[at : unit.sema[f].begin.offset].decode(errors=BYTES))
         out.append(render(prototypes(got) + got, unit.macros))
         at = unit.sema[f].end.offset + unit.sema[f].end.toklen
-    return "".join(out) + unit.text[at:].decode()
+    return "".join(out) + unit.text[at:].decode(errors=BYTES)

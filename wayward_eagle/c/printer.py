@@ -109,6 +109,13 @@ class Generator(c_generator.CGenerator):
             return "goto *" + self.visit(n.name) + ";"
         return super().visit_Goto(n)
 
+    def visit_NamedInitializer(self, n):  # pylint: disable=invalid-name
+        """``.m = e`` or ``[i] = e``."""
+        names = "".join(
+            "." + x.name if isinstance(x, c_ast.ID) else "[" + self.visit(x) + "]" for x in n.name
+        )
+        return names + " = " + self._visit_expr(n.expr)
+
     def visit_Opaque(self, n):  # pylint: disable=invalid-name
         """A construct ``c_ast`` has no node for, as its source text."""
         return n.text or ""

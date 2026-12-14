@@ -69,12 +69,16 @@ def arms(sw):
 
 
 def children(st):
-    """The statement lists nested in ``st``."""
+    """The statement lists nested in ``st``: a ``switch``'s arms, or its body as written
+    while a statement of it is not under a label."""
     if isinstance(st, c_ast.If):
         return [block(st.iftrue), block(st.iffalse)]
     if isinstance(st, LOOPS):
         return [block(st.stmt)]
     if isinstance(st, c_ast.Switch):
+        body = block(st.stmt)
+        if not all(isinstance(x, LABELS) for x in body):
+            return [body]
         return [b for _, b in arms(st)]
     return []
 

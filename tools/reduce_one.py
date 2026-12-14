@@ -8,7 +8,7 @@ import sys
 from pycparser import c_ast
 
 from wayward_eagle.c import front
-from wayward_eagle.c.reduce import reduce_function, reduce_unit
+from wayward_eagle.c.reduce import BYTES, reduce_function, reduce_unit
 
 
 def main(argv=None):
@@ -28,7 +28,7 @@ def main(argv=None):
             if reduce_function(f, noreturn, status) != [f]:
                 print(f.decl.name)
         return 0
-    with open(args.out, "w", encoding="utf-8") as out:
+    with open(args.out, "w", encoding="utf-8", errors=BYTES) as out:
         out.write(reduce_unit(unit, status, set(args.names)))
     return 0
 

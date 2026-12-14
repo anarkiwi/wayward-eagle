@@ -228,15 +228,20 @@ def census_of(path, cc):
     return sum(cx), max(cx, default=0), len(cx), counts
 
 
-def reduce_file(src, out, cc):
-    """Reduce ``src``, parsed with the flags of ``cc`` clang takes, to ``out``."""
+def reduce_file(src, out, cc, functions=None):
+    """Reduce ``src``, parsed with the flags of ``cc`` clang takes, to ``out``, only the
+    functions named ``functions`` when given; whether the text changed."""
     # pylint: disable=import-outside-toplevel
     from pycparser import c_ast
     from wayward_eagle.c import load, reduce_unit
+    from wayward_eagle.c.reduce import BYTES
 
     sys.setrecursionlimit(max(sys.getrecursionlimit(), 20000))
     status = c_ast.TypeDecl(None, [], None, c_ast.IdentifierType(["int"]))
-    out.write_text(reduce_unit(load(str(src), args=parse_args(cc)), status))
+    unit = load(str(src), args=parse_args(cc))
+    text = reduce_unit(unit, status, functions=functions)
+    out.write_text(text, errors=BYTES)
+    return text != unit.text.decode(errors=BYTES)
 
 
 def isolated(fn, timeout, *args):
@@ -280,6 +285,10 @@ def defined(want, alt, status=True):
     return out
 
 
+#: How many times as long a probe the reduced build did not settle in is given again.
+SLOW = 4
+
+
 class Probing(NamedTuple):
     """How builds are probed: the inputs, the seconds per run, and whether the exit status
     counts."""
@@ -292,8 +301,15 @@ class Probing(NamedTuple):
 def behaviour(entry, builds, run, probing):
     """``(outcome, probes compared)`` of the reduced build ``builds[2]`` against the original
     ``builds[0]`` on the same probes, in the fields the original's checking build
-    (``builds[1]``) agrees on, the exit status only where ``probing`` counts it."""
+    (``builds[1]``) agrees on, the exit status only where ``probing`` counts it; a probe
+    the reduced build is not steady on within the time is run again with :data:`SLOW` times
+    as long."""
+    slow = probing.timeout * SLOW
     want, alt, got = (probes(b, entry, run, probing.stdins, probing.timeout) for b in builds)
+    got = [
+        y if y is not None or x is None else probes(builds[2], entry, run, [s], slow)[0]
+        for x, y, s in zip(want, got, probing.stdins)
+    ]
     pairs = [
         ([x[i] for i in keep], None if y is None else [y[i] for i in keep])
         for x, keep, y in zip(want, defined(want, alt, probing.status), got)

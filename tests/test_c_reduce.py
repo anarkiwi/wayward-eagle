@@ -654,9 +654,10 @@ def test_a_unit_before_c99_declares_no_loop_counter_in_its_for(tmp_path):
 
 def test_only_a_definition_spelled_in_the_file_and_called_as_declared_is_replaced(tmp_path):
     """A definition whose text a macro spells, or an old-style one some call passes another
-    number of arguments or whose parameter its type promotes, stays as written: its text is
-    not the definition's alone, and with a prototype it would not take the call as it does.
-    Another definition, old-style ones included, is reduced."""
+    number of arguments or whose parameter its type promotes, one holding a directive or
+    naming what a macro is defined for, stays as written: its text is not the definition's
+    alone, with a prototype it would not take the call as it does, and printed it would lose
+    the directive or expand the name. Another, old-style or holding ``#line``, is reduced."""
     arms = "if (p) { if (q) { x(); } else { y(); } } else { z(); }"
     src = (
         f"#define DEF(n) void n(void) {{ {arms} }}\nDEF(f)\n"
@@ -664,12 +665,15 @@ def test_only_a_definition_spelled_in_the_file_and_called_as_declared_is_replace
         f"void h(void) {{ {arms} }}\nint k2(void) {{ return kr(1); }}\n"
         f"int pc();\nint pc(a) char a; {{ {arms} return a; }}\n"
         f"int pi(a) int a; {{ {arms} return a; }}\n"
+        f"void dr(void) {{ {arms}\n#define DR 1\n  w(DR); }}\n"
+        f"void ln(void) {{ {arms}\n#line 7\n  w(1); }}\n"
+        f"int mm(int a) {{ return a; }}\n#define mm mm(\nvoid sm(void) {{ {arms} w(mm 2)); }}\n"
     )
     path = tmp_path / "spliced.c"
     path.write_text(HEAD + src)
     unit = front.load(path, args=["-std=gnu89", "-Wno-error"])
     spliced = [f.decl.name for f in unit.functions if id(f) in r.spliceable(unit)]
-    assert spliced == ["h", "k2", "pi"]
+    assert spliced == ["h", "k2", "pi", "ln"]
     got = r.reduce_unit(unit)
     assert "DEF(f)\nint kr(a, b) int a, b;" in got and "void h(void) {\n" in got
 
@@ -763,3 +767,72 @@ def test_a_definition_is_retyped_only_where_its_parameters_are_not_its_types(tmp
     )
     unit = front.load(path, args=["-std=gnu89"])
     assert [f.decl.name for f in unit.functions if id(f) in unit.retyped] == ["c"]
+
+
+def test_an_initializer_leaving_elements_out_keeps_its_designators(tmp_path):
+    """Clang lists an initializer's elements in place, those left out implicit: each after
+    such a gap is printed designated, and a union's by the member it sets; a structure
+    whose members are unknown keeps its initializer as written."""
+    src = (
+        "union u { int a; long b; };\nstruct s { int x, y; };\n"
+        "typedef struct { int x, y; } A;\n"
+        "void f(void) { union u v = (union u){.b = k + 7}; struct s t = (struct s){.y = k};\n"
+        "  int *m = (int[4]){[2] = 1, k}; A a = (A){.y = k + 1};\n"
+        "  if (p) { if (q) { w(t.x); } else { w(t.y); } } else { w(m[2] + m[3]); }\n"
+        "  w((int)v.b); w(m[0]); w(a.x); w(a.y);\n}\n"
+    )
+    got = behaves(tmp_path, src)
+    assert "[2] = 1" in got and ".b = " in got and ".y = k" in got and ".y = k + 1" in got
+
+
+def test_a_piece_calling_the_function_cut_has_its_declaration_first(tmp_path):
+    """A piece defined before the function it was cut from, calling it, needs the function
+    declared: an implicit declaration would not be its type."""
+    path = tmp_path / "pieces.c"
+    path.write_text(
+        "long *f(long *v);\nstatic long *f_x1(long *v) { return f(v + 1); }\n"
+        "static long *f_x2(long *v) { return v; }\n"
+        "long *f(long *v) { return *v ? f_x1(v) : f_x2(v); }\n"
+    )
+    pieces = front.load(path).functions
+    assert [d.name for d in r.prototypes(pieces)] == ["f_x1", "f_x2", "f"]
+    assert [d.name for d in r.prototypes(pieces[1:])] == ["f_x2"]
+
+
+def test_a_function_declared_by_a_function_typedef_keeps_its_return_type(tmp_path):
+    """Clang spells a definition's type by the typedef an earlier declaration used: the
+    definition is printed returning what the typedef's function does."""
+    src = (
+        "typedef void fn();\nfn f;\n"
+        "void f() { if (p) { if (q) { x(); } else { y(); } } else { z(); } w(k); }\n"
+    )
+    got = behaves(tmp_path, src)
+    assert "void f() {" in got
+
+
+def test_bytes_that_are_not_utf8_are_kept_and_their_definition_left(tmp_path):
+    """A file's bytes that are not UTF-8 come back as they were written; a definition
+    holding some is left as written, another reduced."""
+    arms = "if (p) { if (q) { x(); } else { y(); } } else { z(); }"
+    raw = (
+        HEAD.encode()
+        + b"/* \xb6 */\n"
+        + f"void f(void) {{ {arms} }}\n".encode()
+        + f'void h2(void) {{ {arms} w(*"\xab"); }}\n'.encode("latin-1")
+    )
+    path = tmp_path / "bytes.c"
+    path.write_bytes(raw)
+    got = r.reduce_unit(front.load(path)).encode(errors=r.BYTES)
+    assert b"/* \xb6 */\nvoid f(void) {\n" in got and got.endswith(raw[raw.index(b"void h2") :])
+
+
+def test_a_switch_with_a_statement_before_its_first_label_is_left_as_written(tmp_path):
+    """A ``switch`` whose body has a statement under no label is not in the arms form: its
+    function stays as written, its calls still read through the body as a whole."""
+    fn = (
+        "void f(void) {\n  switch (k) {\n  ;\n  case 1: w(g());\n    w(1);\n"
+        "  case 2: w(g());\n  }\n}\n"
+    )
+    path = tmp_path / "sw.c"
+    path.write_text(HEAD + fn)
+    assert fn in r.reduce_unit(front.load(path))

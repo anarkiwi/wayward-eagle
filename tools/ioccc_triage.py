@@ -22,20 +22,6 @@ def functions(src, cc):
     return [f.decl.name for f in load(str(src), args=ioccc_score.parse_args(cc)).functions]
 
 
-def reduce_alone(src, out, cc, name):
-    """Reduce only function ``name`` of ``src`` to ``out``; whether its text changed."""
-    # pylint: disable=import-outside-toplevel
-    from pycparser import c_ast
-    from wayward_eagle.c import load, reduce_unit
-
-    sys.setrecursionlimit(max(sys.getrecursionlimit(), 20000))
-    status = c_ast.TypeDecl(None, [], None, c_ast.IdentifierType(["int"]))
-    unit = load(str(src), args=ioccc_score.parse_args(cc))
-    text = reduce_unit(unit, status, functions={name})
-    out.write_text(text)
-    return text != reduce_unit(unit, status, functions=set())
-
-
 def build_error(src, flags, cwd):
     """The first error line of building ``src`` in ``cwd``, or None when it builds."""
     cc, ld = flags
@@ -78,7 +64,7 @@ def triage(scoredir, name, timeout):
         shutil.rmtree(work, ignore_errors=True)
         shutil.copytree(orig, work, symlinks=True)
         err, changed, msg = ioccc_score.isolated(
-            reduce_alone, 600, orig / src_name, work / src_name, flags[0], fn
+            ioccc_score.reduce_file, 600, orig / src_name, work / src_name, flags[0], {fn}
         )
         got = f"reduce-{err} {msg}" if err else changed and verdict(orig, work, flags, timeout)
         if got:

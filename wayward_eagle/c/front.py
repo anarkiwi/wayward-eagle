@@ -17,7 +17,9 @@ from typing import NamedTuple
 
 import orjson
 import ziglang
-from pycparser import c_ast, c_generator, c_parser
+from pycparser import c_ast, c_parser
+
+from .spelling import BUILTIN_MACROS, C89, STATEMENTS, types_of, whole_definition
 
 ZIG = pathlib.Path(ziglang.__file__).parent
 #: The targets :func:`dump` parses for: the host, and one whose ``int`` is 16 bits wide.
@@ -195,20 +197,6 @@ class Types:  # pylint: disable=too-few-public-methods
         return copy.deepcopy(got)
 
 
-def _spelled(params):
-    """The C of parameter list ``params``'s types, without their names or an ellipsis."""
-    if params is None:
-        return None
-    out = []
-    for x in params.params:
-        if isinstance(x, c_ast.EllipsisParam):
-            continue
-        t = copy.deepcopy(x.type)
-        named(t, None)
-        out.append(c_generator.CGenerator().visit(c_ast.Typename(None, [], None, t)))
-    return out
-
-
 def named(tree, name):
     """``tree`` (a type from :meth:`Types.tree`) declaring ``name``."""
     t = tree
@@ -221,36 +209,6 @@ def named(tree, name):
 def _quals(tree):
     """The qualifiers of the outermost level of a type tree."""
     return list(getattr(tree, "quals", None) or [])
-
-
-#: The statements a macro's name never stands for: the name is printed for expressions.
-STATEMENTS = (
-    c_ast.Return,
-    c_ast.Goto,
-    c_ast.Break,
-    c_ast.Continue,
-    c_ast.If,
-    c_ast.For,
-    c_ast.While,
-    c_ast.DoWhile,
-    c_ast.Switch,
-    c_ast.Compound,
-    c_ast.Label,
-    c_ast.Case,
-    c_ast.Default,
-    c_ast.EmptyStatement,
-    c_ast.Decl,
-    c_ast.DeclList,
-)
-#: The predefined macros naming when and where a file is compiled: no ``#define`` spells
-#: them, and their value is the build's, so each is printed by its name.
-BUILTIN_MACROS = frozenset({"__DATE__", "__TIME__", "__TIMESTAMP__", "__FILE__", "__BASE_FILE__"})
-
-#: The compiler flags selecting a C standard before C99.
-C89 = frozenset(
-    {"-ansi", "-std=c89", "-std=c90", "-std=gnu89", "-std=gnu90"}
-    | {"-std=iso9899:1990", "-std=iso9899:199409"}
-)
 
 
 class Unit:  # pylint: disable=too-many-instance-attributes
@@ -324,6 +282,7 @@ class _Import:  # pylint: disable=too-many-public-methods,too-many-instance-attr
     def __init__(self, path):
         self.path, self.file, self.line = path, "", 0
         self.sema, self.symbols, self.canon, self.types = {}, {}, {}, Types()
+        self.fields = {}
         self.texts, self.labels, self.gotos, self.function = {}, {}, [], None
         self.macros, self.commas, self.retyped = {}, set(), set()
 
@@ -460,18 +419,7 @@ class _Import:  # pylint: disable=too-many-public-methods,too-many-instance-attr
         b, t = info.spelling, info.tail
         if b is None or t is None or b.file != t.file or self.token(b) is None:
             return False
-        text = self.texts[b.file]
-        start = text.rfind(b"\n", 0, b.offset) + 1
-        head = re.fullmatch(rb"\s*#\s*define\s+(\w+)\s+(\(\s*)*", text[start : b.offset])
-        end = text.find(b"\n", t.offset)
-        rest = text[t.offset + t.toklen : len(text) if end < 0 else end]
-        rest = re.sub(rb"/\*.*?\*/|//.*", b"", rest)
-        if head is None or head.group(1).decode() != name or rest.rstrip().endswith(b"\\"):
-            return False
-        if text.rfind(b"\n", 0, t.offset) + 1 != start:
-            return False
-        opened = head.group(0).count(b"(")
-        return re.fullmatch(rb"(\s*\))*\s*", rest) is not None and rest.count(b")") == opened
+        return whole_definition(self.texts[b.file], name, b.offset, (t.offset, t.toklen))
 
     def _function_like(self, loc):
         """Whether the macro named at ``loc`` is invoked with arguments."""
@@ -546,6 +494,8 @@ class _Import:  # pylint: disable=too-many-public-methods,too-many-instance-attr
         else:
             cls = c_ast.Union if j.get("tagUsed") == "union" else c_ast.Struct
             node = cls(name, members if j.get("completeDefinition") else None)
+            if name and j.get("completeDefinition"):
+                self.fields[f"{j.get('tagUsed', 'struct')} {name}"] = [m.name for m in members]
         self.info(node, j, rng)
         return node
 
@@ -563,6 +513,8 @@ class _Import:  # pylint: disable=too-many-public-methods,too-many-instance-attr
         sym = self._symbol(j)
         ftype = self.types.tree(_type(j).qual.split(ATTRIBUTE)[0])
         if not isinstance(ftype, c_ast.FuncDecl):
+            ftype = self.types.tree(_type(j).canon.split(ATTRIBUTE)[0])
+        if not isinstance(ftype, c_ast.FuncDecl):
             ftype = c_ast.FuncDecl(None, ftype)
         self.function, self.labels, self.gotos = sym.id, {}, []
         params, body = [], None
@@ -577,7 +529,7 @@ class _Import:  # pylint: disable=too-many-public-methods,too-many-instance-attr
         for goto, label in self.gotos:
             goto.name = self.labels.get(label, goto.name)
         self.function = None
-        retyped = params and _spelled(ftype.args) != _spelled(c_ast.ParamList(params))
+        retyped = params and types_of(ftype.args) != types_of(c_ast.ParamList(params))
         if params:
             ftype.args = c_ast.ParamList(params)
         named(ftype, j["name"])
@@ -941,12 +893,32 @@ class _Import:  # pylint: disable=too-many-public-methods,too-many-instance-attr
         return node
 
     def e_InitListExpr(self, j, rng):  # pylint: disable=invalid-name
-        """``{a, b}``"""
-        exprs = [
-            self.expr(k) for k in j.get("inner", ()) if k.get("kind") != "ImplicitValueInitExpr"
-        ]
-        for k in j.get("array_filler", ()):
-            self.skip(k)
+        """``{a, b}``, each element after one left out designated, a union's by its member;
+        a structure whose members are unknown, past such a gap, kept as written."""
+        if "array_filler" in j:
+            self.skip(j["array_filler"][0])
+            items, names = j["array_filler"][1:], None
+        else:
+            items, names = j.get("inner", ()), None
+        typ = _type(j)
+        qual = re.sub(r"^((const|volatile)\s+)*", "", typ.canon)
+        if "field" in j:
+            names = [j["field"]["name"]]
+        elif not qual.endswith("]"):
+            names = self.fields.get(qual)
+        exprs, gap = [], False
+        for i, k in enumerate(items):
+            if k.get("kind") == "ImplicitValueInitExpr":
+                gap = True
+                continue
+            e = self.expr(k)
+            if "field" in j or (gap and names is not None and names[i] is not None):
+                e = c_ast.NamedInitializer([c_ast.ID(names[i])], e)
+            elif gap and qual.endswith("]"):
+                e = c_ast.NamedInitializer([c_ast.Constant("int", str(i))], e)
+            elif gap:
+                return self.opaque(j, rng)
+            exprs.append(e)
         node = c_ast.InitList(exprs)
         self.info(node, j, rng)
         return node
