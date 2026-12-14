@@ -20,6 +20,7 @@ import sys
 import tarfile
 import urllib.request
 from collections import Counter
+from typing import NamedTuple
 
 from tqdm import tqdm
 
@@ -38,7 +39,6 @@ LENIENT = [
 ]
 PERMISSIVE = [
     "-w",
-    "-O1",
     "-fcommon",
     "-Wno-error=implicit-int",
     "-Wno-error=implicit-function-declaration",
@@ -117,43 +117,87 @@ def entries(root, only):
             yield name, mk.parent
 
 
-def build(src, flags, out, cwd):
-    """Compile ``src`` to ``out``; True when it builds."""
+#: The build environment: ``__DATE__`` and ``__TIME__`` fixed, so builds made at different
+#: times compile the same program.
+BUILD_ENV = {**os.environ, "SOURCE_DATE_EPOCH": "0", "LC_ALL": "C"}
+
+
+#: The clock every probe starts at (libfaketime), so a program reading the time or seeding
+#: from it runs alike in each build.
+CLOCK = "@2000-01-01 00:00:00"
+
+
+#: The options of the original's checking build: unoptimised, stopping at the first
+#: undefined behaviour the sanitizers see (a probe it stops on compares nothing).
+CHECKED = ("-O0", "-fsanitize=address,undefined", "-fno-sanitize-recover=all")
+
+
+def build(src, flags, out, cwd, opt=("-O1",)):
+    """Compile ``src`` to ``out`` with options ``opt``; True when it builds."""
     cc, ld = flags
     run = subprocess.run(
-        ["gcc", *PERMISSIVE, *cc, src.name, "-o", str(out), *ld, "-lm"],
+        ["gcc", *PERMISSIVE, *opt, *cc, src.name, "-o", str(out), *ld, "-lm"],
         cwd=cwd,
         capture_output=True,
         timeout=120,
+        env=BUILD_ENV,
         check=False,
     )
     return run.returncode == 0
 
 
-def probe(exe, cwd, stdin, timeout):
-    """``(exit code or 'timeout', stdout, stderr)`` of ``exe`` run with no arguments."""
+def main_falls_off(src, flags, cwd):
+    """Whether ``main`` of ``src`` may end without returning a value, which leaves the exit
+    status undefined before C99 (gcc's ``-Wreturn-type``, in the entry's own standard)."""
+    cc, _ = flags
+    run = subprocess.run(
+        ["gcc", *PERMISSIVE[1:], "-O1", "-Wreturn-type", *cc, "-c", src.name, "-o", "/dev/null"],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env=BUILD_ENV,
+        check=False,
+    )
+    where = None
+    for line in run.stderr.splitlines():
+        if "In function '" in line:
+            where = line.split("In function '")[1].split("'")[0]
+        elif "control reaches end of non-void function" in line and where == "main":
+            return True
+    return False
+
+
+def probe(exe, entry, run, stdin, timeout):
+    """``(exit code or 'timeout', stdout, stderr)`` of ``exe`` run as ``./a.out`` with no
+    arguments in ``run``, a fresh copy of the original entry ``entry``, its clock at
+    :data:`CLOCK`: every build runs at the same path and time beside the same files."""
+    shutil.rmtree(run, ignore_errors=True)
+    shutil.copytree(entry, run, symlinks=True)
+    shutil.copy2(exe, run / "a.out")
     env = {"PATH": "/usr/bin:/bin", "TERM": "dumb", "LANG": "C", "COLUMNS": "80", "LINES": "24"}
+    env["ASAN_OPTIONS"] = "detect_leaks=0:verify_asan_link_order=0"
     with open(stdin, "rb") as f:
         try:
-            run = subprocess.run(
-                [str(exe)],
-                cwd=cwd,
+            got = subprocess.run(
+                ["faketime", "-f", CLOCK, "./a.out"],
+                cwd=run,
                 stdin=f,
                 capture_output=True,
                 timeout=timeout,
                 env=env,
                 check=False,
             )
-            return run.returncode, run.stdout[: 1 << 20], run.stderr[: 1 << 16]
+            return got.returncode, got.stdout[: 1 << 20], got.stderr[: 1 << 16]
         except subprocess.TimeoutExpired:
             return "timeout", b"", b""
 
 
-def probes(exe, cwd, stdins, timeout):
+def probes(exe, entry, run, stdins, timeout):
     """Each probe's result, run twice: ``None`` for one whose two runs differ or time out."""
     out = []
     for s in stdins:
-        a, b = probe(exe, cwd, s, timeout), probe(exe, cwd, s, timeout)
+        a, b = probe(exe, entry, run, s, timeout), probe(exe, entry, run, s, timeout)
         out.append(a if a == b and a[0] != "timeout" else None)
     return out
 
@@ -224,14 +268,52 @@ def resolve(entry):
     return src_name, *flags_of(var)
 
 
-def behaviour(orig, red, stdins, timeout):
-    """``(outcome, probes compared)`` of the two builds on the same probes."""
-    a = probes(orig / "a.out", orig, stdins, timeout)
-    b = probes(red / "a.out", red, stdins, timeout)
-    pairs = [(x, y) for x, y in zip(a, b) if x is not None]
+def defined(want, alt, status=True):
+    """The fields of each probe result ``want`` (of the original) that ``alt`` (of the
+    original's checking build, :data:`CHECKED`) agrees on, the exit status only where
+    ``status`` holds: a field that differs depends on undefined behaviour."""
+    out = []
+    for x, y in zip(want, alt):
+        fields = range(0 if status else 1, 3)
+        keep = None if x is None or y is None else tuple(i for i in fields if x[i] == y[i])
+        out.append(keep or None)
+    return out
+
+
+class Probing(NamedTuple):
+    """How builds are probed: the inputs, the seconds per run, and whether the exit status
+    counts."""
+
+    stdins: list
+    timeout: float
+    status: bool = True
+
+
+def behaviour(entry, builds, run, probing):
+    """``(outcome, probes compared)`` of the reduced build ``builds[2]`` against the original
+    ``builds[0]`` on the same probes, in the fields the original's checking build
+    (``builds[1]``) agrees on, the exit status only where ``probing`` counts it."""
+    want, alt, got = (probes(b, entry, run, probing.stdins, probing.timeout) for b in builds)
+    pairs = [
+        ([x[i] for i in keep], None if y is None else [y[i] for i in keep])
+        for x, keep, y in zip(want, defined(want, alt, probing.status), got)
+        if keep
+    ]
     if not pairs:
         return "untestable", 0
     return ("same" if all(x == y for x, y in pairs) else "differs"), len(pairs)
+
+
+def reduce_entry(src, out, cc, timeout):
+    """``(failure or None, census before, census after, error text)`` of reducing ``src`` to
+    ``out``: ``no-parse`` when its census fails, ``reduce-error`` or ``reduce-timeout``."""
+    err, before, msg = isolated(census_of, timeout, src, cc)
+    if err:
+        return "no-parse", None, None, msg
+    err, _, msg = isolated(reduce_file, timeout, src, out, cc)
+    if err:
+        return f"reduce-{err}", before, None, msg
+    return None, before, isolated(census_of, timeout, out, cc)[1], ""
 
 
 def score(name, entry, outdir, timeout, reduce_timeout):
@@ -240,24 +322,30 @@ def score(name, entry, outdir, timeout, reduce_timeout):
     got = resolve(entry)
     if got is None:
         return {**rec, "outcome": "no-flags"}
-    src_name, cc, ld = got
+    src_name, *flags = got
     orig, red = outdir / name / "orig", outdir / name / "reduced"
     shutil.rmtree(outdir / name, ignore_errors=True)
     shutil.copytree(entry, orig, symlinks=True)
     shutil.copytree(entry, red, symlinks=True)
-    if not build(orig / src_name, (cc, ld), orig / "a.out", orig):
+    if not build(orig / src_name, flags, orig / "a.out", orig):
         return {**rec, "outcome": "no-build"}
-    err, rec["before"], msg = isolated(census_of, reduce_timeout, orig / src_name, cc)
+    if not build(orig / src_name, flags, orig / "a0.out", orig, CHECKED):
+        build(orig / src_name, flags, orig / "a0.out", orig, ("-O0",))
+    err, rec["before"], rec["after"], msg = reduce_entry(
+        orig / src_name, red / src_name, flags[0], reduce_timeout
+    )
     if err:
-        return {**rec, "outcome": "no-parse", "error": msg}
-    err, _, msg = isolated(reduce_file, reduce_timeout, orig / src_name, red / src_name, cc)
-    if err:
-        return {**rec, "outcome": f"reduce-{err}", "error": msg}
-    rec["after"] = isolated(census_of, reduce_timeout, red / src_name, cc)[1]
-    if not build(red / src_name, (cc, ld), red / "a.out", red):
+        return {**rec, "outcome": err, "error": msg}
+    if not build(red / src_name, flags, red / "a.out", red):
         return {**rec, "outcome": "reduced-no-build"}
-    stdins = ["/dev/null", str(entry / src_name)]
-    rec["outcome"], rec["probes"] = behaviour(orig, red, stdins, timeout)
+    probing = Probing(
+        ["/dev/null", str(entry / src_name)],
+        timeout,
+        not main_falls_off(orig / src_name, flags, orig),
+    )
+    rec["outcome"], rec["probes"] = behaviour(
+        entry, (orig / "a.out", orig / "a0.out", red / "a.out"), outdir / name / "run", probing
+    )
     return rec
 
 

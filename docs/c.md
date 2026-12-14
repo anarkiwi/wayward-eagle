@@ -137,7 +137,7 @@ formatter alone. `Generator` subclasses pycparser's `CGenerator`:
 ## Reducing
 
 `reduce_function(fd, noreturn=frozenset(), status=None, taken=frozenset(), outer=None, *,
-carries=True, recut=True, name=None, volatile=frozenset())` rewrites a `FuncDef` ([rewrites](rewrites.md)) into `[FuncDef]`: the definitions of the
+carries=True, recut=True, name=None, volatile=frozenset(), loop_decls=True)` rewrites a `FuncDef` ([rewrites](rewrites.md)) into `[FuncDef]`: the definitions of the
 [helpers](rewrites.md#finishing) its pieces call first, the pieces (`static`) next and `fd`'s own last; `noreturn` names functions that never return, `status` is the type tree
 of exit codes (`int` by default), `taken` names the pieces may not take, and `outer` maps the
 names of file-scope objects and functions `fd` may mention to their declarators (a
@@ -158,6 +158,10 @@ several `reduce_function` calls joined into one file, and `declarators(unit)` a 
 `reduce_unit(unit, status=None, functions=None, carries=True, recut=True)` returns the file's text with each function
 (or each named in `functions`) replaced by its pieces and their prototypes, the rest as
 written, `outer` the unit's declarators and `volatile` what clang's types say of each function's variables (`volatiles.unit_names`).
+A file whose text expands `__LINE__` is returned as written: reprinting a function moves the
+lines after it, and so the values `__LINE__` takes.
+A unit parsed with a standard before C99 (`Unit.c99` false: `-ansi`, `-std=c89`, `-std=gnu90`, ...) is
+reduced with `loop_decls=False`: no `for` declares its counter.
 
 ```
 wayward-eagle reduce FILE.c [-o OUT.c] [-I DIR] [--status-type T] [--no-carries] [--no-recut]

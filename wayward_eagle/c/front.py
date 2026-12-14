@@ -11,12 +11,13 @@ import copy
 import functools
 import pathlib
 import platform
+import re
 import subprocess
 from typing import NamedTuple
 
 import orjson
 import ziglang
-from pycparser import c_ast, c_parser
+from pycparser import c_ast, c_generator, c_parser
 
 ZIG = pathlib.Path(ziglang.__file__).parent
 #: The targets :func:`dump` parses for: the host, and one whose ``int`` is 16 bits wide.
@@ -74,12 +75,13 @@ class Info:  # pylint: disable=too-few-public-methods,too-many-instance-attribut
         "value",
         "group",
         "loc",
+        "tail",
     )
 
     def __init__(self, kind, typ, begin, end, spelling):
         self.kind, self.type, self.begin, self.end, self.spelling = kind, typ, begin, end, spelling
         self.casts, self.ref, self.cast, self.value, self.group = (), None, None, None, None
-        self.loc = None
+        self.loc = self.tail = None
 
     @property
     def converted(self):
@@ -132,7 +134,9 @@ LITERALS = {
     "FixedPointLiteral": "double",
 }
 #: Kinds that are their only child as far as ``c_ast`` is concerned.
-TRANSPARENT = frozenset(("ParenExpr", "ConstantExpr", "FullExpr", "ExprWithCleanups"))
+TRANSPARENT = frozenset(
+    ("ParenExpr", "ConstantExpr", "FullExpr", "ExprWithCleanups", "MaterializeTemporaryExpr")
+)
 #: How clang's type printer appends a function type's attributes.
 ATTRIBUTE = " __attribute__(("
 LABELS = (c_ast.Case, c_ast.Default)
@@ -191,6 +195,20 @@ class Types:  # pylint: disable=too-few-public-methods
         return copy.deepcopy(got)
 
 
+def _spelled(params):
+    """The C of parameter list ``params``'s types, without their names or an ellipsis."""
+    if params is None:
+        return None
+    out = []
+    for x in params.params:
+        if isinstance(x, c_ast.EllipsisParam):
+            continue
+        t = copy.deepcopy(x.type)
+        named(t, None)
+        out.append(c_generator.CGenerator().visit(c_ast.Typename(None, [], None, t)))
+    return out
+
+
 def named(tree, name):
     """``tree`` (a type from :meth:`Types.tree`) declaring ``name``."""
     t = tree
@@ -205,6 +223,36 @@ def _quals(tree):
     return list(getattr(tree, "quals", None) or [])
 
 
+#: The statements a macro's name never stands for: the name is printed for expressions.
+STATEMENTS = (
+    c_ast.Return,
+    c_ast.Goto,
+    c_ast.Break,
+    c_ast.Continue,
+    c_ast.If,
+    c_ast.For,
+    c_ast.While,
+    c_ast.DoWhile,
+    c_ast.Switch,
+    c_ast.Compound,
+    c_ast.Label,
+    c_ast.Case,
+    c_ast.Default,
+    c_ast.EmptyStatement,
+    c_ast.Decl,
+    c_ast.DeclList,
+)
+#: The predefined macros naming when and where a file is compiled: no ``#define`` spells
+#: them, and their value is the build's, so each is printed by its name.
+BUILTIN_MACROS = frozenset({"__DATE__", "__TIME__", "__TIMESTAMP__", "__FILE__", "__BASE_FILE__"})
+
+#: The compiler flags selecting a C standard before C99.
+C89 = frozenset(
+    {"-ansi", "-std=c89", "-std=c90", "-std=gnu89", "-std=gnu90"}
+    | {"-std=iso9899:1990", "-std=iso9899:199409"}
+)
+
+
 class Unit:  # pylint: disable=too-many-instance-attributes
     """A C file as ``c_ast``: ``ast`` the ``FileAST`` of its own declarations, ``functions``
     its function definitions, ``sema`` each node's :class:`Info`, ``symbols`` each
@@ -216,7 +264,7 @@ class Unit:  # pylint: disable=too-many-instance-attributes
         self.path, self.ast, self.sema, self.symbols, self.target = path, ast, sema, symbols, target
         self.macros, self.types = macros or {}, types or Types()
         self.functions = [d for d in ast.ext if isinstance(d, c_ast.FuncDef)]
-        self._text = None
+        self._text, self.c99, self.retyped = None, True, set()
 
     @property
     def text(self):
@@ -277,7 +325,7 @@ class _Import:  # pylint: disable=too-many-public-methods,too-many-instance-attr
         self.path, self.file, self.line = path, "", 0
         self.sema, self.symbols, self.canon, self.types = {}, {}, {}, Types()
         self.texts, self.labels, self.gotos, self.function = {}, {}, [], None
-        self.macros, self.commas = {}, set()
+        self.macros, self.commas, self.retyped = {}, set(), set()
 
     # Locations.
 
@@ -300,15 +348,15 @@ class _Import:  # pylint: disable=too-many-public-methods,too-many-instance-attr
         return b, b
 
     def _range(self, j):
-        """``(begin, end, spelling of begin, location)`` of JSON node ``j`` (a declaration's
-        location is its name's), its location first."""
+        """``(begin, end, spelling of begin, location, spelling of end)`` of JSON node ``j`` (a
+        declaration's location is its name's), its location first."""
         loc = self._loc(j["loc"])[0] if "loc" in j else None
         r = j.get("range")
         if not r:
-            return None, None, None, loc
+            return None, None, None, loc, None
         b, s = self._loc(r.get("begin"))
-        e, _ = self._loc(r.get("end"))
-        return b, e, s, loc
+        e, t = self._loc(r.get("end"))
+        return b, e, s, loc, t
 
     def skip(self, j):
         """Track the locations of a JSON subtree not converted; record its declarations."""
@@ -380,9 +428,9 @@ class _Import:  # pylint: disable=too-many-public-methods,too-many-instance-attr
 
     def info(self, node, j, rng):
         """Record and return the :class:`Info` of ``node`` from JSON ``j`` at ``rng``."""
-        b, e, s, loc = rng
+        b, e, s, loc, t = rng
         info = self.sema[node] = Info(j["kind"], _type(j), b, e, s)
-        info.loc = loc
+        info.loc, info.tail = loc, t
         self._outermost(node, _expansion(info))
         if b is not None:
             node.coord = c_parser.Coord(b.file, b.line, b.col)
@@ -397,11 +445,33 @@ class _Import:  # pylint: disable=too-many-public-methods,too-many-instance-attr
                 self._outermost(c, outer)
                 continue
             x = _expansion(ci)
-            if x is None or x == outer or c in self.macros:
+            if x is None or x == outer or c in self.macros or isinstance(c, STATEMENTS):
                 continue
             name = self.token(ci.begin)
-            if name and not self._function_like(ci.begin):
+            if name and not self._function_like(ci.begin) and self._whole(name, ci):
                 self.macros[c] = name
+
+    def _whole(self, name, info):
+        """Whether the node of ``info`` spells the whole replacement list of object-like macro
+        ``name`` (but parentheses around it): its first token begins the ``#define`` of ``name``
+        and its last ends that line."""
+        if name in BUILTIN_MACROS:
+            return True
+        b, t = info.spelling, info.tail
+        if b is None or t is None or b.file != t.file or self.token(b) is None:
+            return False
+        text = self.texts[b.file]
+        start = text.rfind(b"\n", 0, b.offset) + 1
+        head = re.fullmatch(rb"\s*#\s*define\s+(\w+)\s+(\(\s*)*", text[start : b.offset])
+        end = text.find(b"\n", t.offset)
+        rest = text[t.offset + t.toklen : len(text) if end < 0 else end]
+        rest = re.sub(rb"/\*.*?\*/|//.*", b"", rest)
+        if head is None or head.group(1).decode() != name or rest.rstrip().endswith(b"\\"):
+            return False
+        if text.rfind(b"\n", 0, t.offset) + 1 != start:
+            return False
+        opened = head.group(0).count(b"(")
+        return re.fullmatch(rb"(\s*\))*\s*", rest) is not None and rest.count(b")") == opened
 
     def _function_like(self, loc):
         """Whether the macro named at ``loc`` is invoked with arguments."""
@@ -507,6 +577,7 @@ class _Import:  # pylint: disable=too-many-public-methods,too-many-instance-attr
         for goto, label in self.gotos:
             goto.name = self.labels.get(label, goto.name)
         self.function = None
+        retyped = params and _spelled(ftype.args) != _spelled(c_ast.ParamList(params))
         if params:
             ftype.args = c_ast.ParamList(params)
         named(ftype, j["name"])
@@ -531,6 +602,8 @@ class _Import:  # pylint: disable=too-many-public-methods,too-many-instance-attr
             sym.node = sym.node or decl
             return decl
         node = sym.node = c_ast.FuncDef(decl, None, body)
+        if retyped:
+            self.retyped.add(id(node))
         self.sema[node] = info
         node.coord = decl.coord
         return node
@@ -568,7 +641,7 @@ class _Import:  # pylint: disable=too-many-public-methods,too-many-instance-attr
         method = getattr(self, "s_" + kind, None)
         if method is not None:
             return method(j, self._range(j))
-        if kind.endswith(("Expr", "Operator", "Literal")):
+        if kind.endswith(("Expr", "Operator", "Literal")) or kind in TRANSPARENT:
             return self.expr(j)
         return self.opaque(j, self._range(j))
 
@@ -928,4 +1001,7 @@ def load(path, include=(), args=(), target=HOST):
     data = orjson.loads(dump(path, [*(f"-I{d}" for d in include), *args], target))
     imp = _Import(path)
     ext = imp.unit(data)
-    return Unit(path, c_ast.FileAST(ext), imp.sema, imp.symbols, target, imp.macros, imp.types)
+    unit = Unit(path, c_ast.FileAST(ext), imp.sema, imp.symbols, target, imp.macros, imp.types)
+    unit.c99 = not any(a in C89 for a in args)
+    unit.retyped = imp.retyped
+    return unit

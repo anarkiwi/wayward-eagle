@@ -1,8 +1,10 @@
 """The rewrites over ``c_ast``, on C parsed by clang; then whole functions and files."""
 
+import pytest
+
 from pycparser import c_ast
 
-from conftest import LOCAL, behaves, deep, own
+from conftest import HEAD, LOCAL, behaves, deep, own
 from wayward_eagle.c import listflow as flow, front, outline, printer as render, stmt
 from wayward_eagle.c import query as q
 from wayward_eagle.c import extract as ex
@@ -581,8 +583,8 @@ def test_a_tail_a_goto_skips_on_two_paths_is_called_and_the_label_goes(cc, tmp_p
 
 def test_outlined_joins_stay_only_where_the_pieces_have_less_of_gotos_or_complexity(cc):
     """A function's joins are outlined where its pieces then hold fewer gotos or less
-    cognitive complexity and more of neither; where the tails alone already leave pieces as
-    simple, or simpler, the function is cut as it is."""
+    cognitive complexity and more of neither, and the largest piece grows no longer; else
+    the function is cut as it is."""
     fn = r.Function([], set(LOCAL), True)
     for src, kept in (
         ("if (p) { if (q) goto L1; w(2); } w(k + 1); L1:; w(4);", False),
@@ -591,6 +593,11 @@ def test_outlined_joins_stay_only_where_the_pieces_have_less_of_gotos_or_complex
             "if (p) { if (q) goto L2; w(2); } else { if (k) goto L1; w(6); }"
             " w(k + 1); L1:; w(4); L2:; w(5);",
             True,
+        ),
+        (
+            "if (p) { if (q) goto L2; w(2); } else { if (k) goto L1; w(6); }"
+            " w(k + 1); L1:; w(4); w(41); w(42); w(k + 43); L2:; w(5);",
+            False,
         ),
     ):
         items = cc.items(src)
@@ -603,3 +610,156 @@ def test_outlined_joins_stay_only_where_the_pieces_have_less_of_gotos_or_complex
             assert r.weight(pieces) < r.weight(plain), src
         else:
             assert body is items and names == [p.name for p in plain], src
+
+
+def test_a_file_reading_its_own_line_numbers_is_left_as_written(tmp_path):
+    """A file whose text expands ``__LINE__`` gives its layout meaning: reducing a function
+    reprints it on other lines, which moves every later ``__LINE__``, so no function of it
+    is reduced."""
+    src = (
+        "void f(void) {\n  if (p) {\n    if (q) {\n      x();\n    } else {\n      y();\n"
+        "    }\n  } else {\n    z();\n  }\n}\nvoid h(void) { w(__LINE__); }\n"
+    )
+    got = behaves(tmp_path, src, "f(); h()")
+    assert src in got
+
+
+def test_a_macro_spelling_more_or_less_than_a_node_is_printed_expanded(tmp_path):
+    """A node is printed as the object-like macro it expands from only where it spells the
+    macro's whole replacement list (parentheses around it aside): a macro holding part of a
+    statement, a call's head, the left operand of an operator, or ending in another macro
+    with more of its own after it, is printed expanded."""
+    src = (
+        "#define F for (v = 0; v < 3;\n#define O w(\n#define V 1 + 2\n#define P (k + 1)\n"
+        "#define E k\n#define U 1 + E ,\n"
+        "void f(void) { int v;\n  if (p) { if (q) { x(); } else { y(); } } else { z(); }\n"
+        "  F v++) { O v); }\n  w(V * 2); w(P); w((U 2));\n}\n"
+    )
+    got = behaves(tmp_path, src)
+    assert "w(P)" in got and "F" not in own(got) and "O" not in own(got)
+
+
+def test_a_unit_before_c99_declares_no_loop_counter_in_its_for(tmp_path):
+    """Under a standard before C99 a ``for`` cannot declare its counter: the counter of a
+    reduced loop is declared before it there, and in the ``for`` otherwise."""
+    path = tmp_path / "loop.c"
+    path.write_text(HEAD + "void f(void) { int v; if (p) { for (v = 0; v < 3; v++) { w(v); } } }\n")
+    for args, inside in (((), True), (("-std=gnu89",), False)):
+        unit = front.load(path, args=args)
+        assert unit.c99 is inside
+        got = r.reduce_unit(unit, functions={"f"})
+        assert ("for (int v = 0;" in got) is inside, args
+        assert ("for (v = 0;" in got) is not inside, args
+
+
+def test_only_a_definition_spelled_in_the_file_and_called_as_declared_is_replaced(tmp_path):
+    """A definition whose text a macro spells, or an old-style one some call passes another
+    number of arguments or whose parameter its type promotes, stays as written: its text is
+    not the definition's alone, and with a prototype it would not take the call as it does.
+    Another definition, old-style ones included, is reduced."""
+    arms = "if (p) { if (q) { x(); } else { y(); } } else { z(); }"
+    src = (
+        f"#define DEF(n) void n(void) {{ {arms} }}\nDEF(f)\n"
+        f"int kr(a, b) int a, b; {{ {arms} return a; }}\n"
+        f"void h(void) {{ {arms} }}\nint k2(void) {{ return kr(1); }}\n"
+        f"int pc();\nint pc(a) char a; {{ {arms} return a; }}\n"
+        f"int pi(a) int a; {{ {arms} return a; }}\n"
+    )
+    path = tmp_path / "spliced.c"
+    path.write_text(HEAD + src)
+    unit = front.load(path, args=["-std=gnu89", "-Wno-error"])
+    spliced = [f.decl.name for f in unit.functions if id(f) in r.spliceable(unit)]
+    assert spliced == ["h", "k2", "pi"]
+    got = r.reduce_unit(unit)
+    assert "DEF(f)\nint kr(a, b) int a, b;" in got and "void h(void) {\n" in got
+
+
+def test_a_reduced_function_keeps_the_build_time_macros_by_name(tmp_path):
+    """``__TIME__`` and ``__DATE__`` are values of the build, not of the reduction: a reduced
+    function prints them by name, so it compiles to what the original does when built."""
+    src = "void f(void) { if (p) { if (q) { w(__TIME__[0]); } else { y(); } } else { z(); } }\n"
+    path = tmp_path / "time.c"
+    path.write_text(HEAD + src)
+    got = r.reduce_unit(front.load(path))
+    assert src not in got and "w(__TIME__[0]);" in got
+
+
+def test_a_function_holding_a_construct_only_a_macro_spells_is_left_as_written(tmp_path):
+    """A construct ``c_ast`` has no node for keeps its source text; spelled inside a macro
+    (an imaginary literal from ``I``) it has none to print, so its function stays."""
+    fn = (
+        "void f(void) { _Complex double v = J * 2;\n"
+        "  if (p) { if (q) { x(); } else { y(); } } else { w(__real__ v); } }\n"
+    )
+    path = tmp_path / "imag.c"
+    path.write_text(HEAD + "#define J (__extension__ 1.0iF)\n" + fn)
+    assert fn in r.reduce_unit(front.load(path))
+
+
+def test_a_member_of_a_returned_struct_called_is_a_statement_of_its_own(tmp_path):
+    """A call through a member of a struct a call returns is an expression clang wraps (its
+    temporary, its cleanups): it reads as the expression, and as a statement ends in ``;``."""
+    src = (
+        "struct s { int n; struct s (*m)(void); };\n"
+        "struct s mk(void) { struct s r = {k, mk}; k++; return r; }\n"
+        "void f(void) { int v;\n  v = mk().m().n;\n  mk().m();\n"
+        "  if (p) { if (q) { w(v); } else { y(); } } else { w(k); } }\n"
+    )
+    got = behaves(tmp_path, src)
+    assert "mk().m();" in own(got)
+
+
+@pytest.mark.parametrize(
+    "fn",
+    [
+        "void f(void) { k = 5; w(k);\n  if (p) { if (q) { x(); } else { y(); } } else { z(); }\n"
+        "  int v = k / 4;\n  long k = 0;\n  w(v + !k);\n}\n",
+        "void f(void) { int v = 1;\n  if (p) { if (q) { int v = 2; w(v); } else { y(); } }"
+        " else { z(); }\n  w(v);\n}\n",
+        "void f(int a) {\n  if (p) { if (q) { int a = 2; w(a); } else { y(); } } else { z(); }\n"
+        "  w(a);\n}\n",
+    ],
+    ids=["global", "outer-local", "parameter"],
+)
+def test_a_local_hiding_another_meaning_of_its_name_leaves_its_function(tmp_path, fn):
+    """Locals are variables by name: one hiding a global the function also reads, an outer
+    local or a parameter would become that one, so its function stays as written."""
+    path = tmp_path / "hide.c"
+    path.write_text(HEAD + fn)
+    assert fn in r.reduce_unit(front.load(path))
+
+
+def test_locals_of_one_name_in_scopes_apart_are_one_variable(tmp_path):
+    """Two loops each declaring their own counter share it once reduced."""
+    src = (
+        "void f(void) {\n  for (int i = 0; i < 3; i++) { w(i); }\n"
+        "  if (p) { if (q) { x(); } else { y(); } } else { z(); }\n"
+        "  for (int i = 0; i < k; i++) { w(i + 1); }\n}\n"
+    )
+    got = behaves(tmp_path, src)
+    assert own(got).count("int i") == 1
+
+
+def test_a_macro_spelling_a_whole_statement_is_printed_expanded(tmp_path):
+    """A statement is printed whole, its ``;`` with it: a macro spelling one is expanded."""
+    path = tmp_path / "stmt.c"
+    path.write_text(
+        HEAD + "#define X return 0\nint f(void) {\n"
+        "  if (p) { if (q) { w(1); } else { w(2); } } else { w(3); }\n"
+        "  if (k) { X; }\n  w(4);\n  X;\n}\n"
+    )
+    got = r.reduce_unit(front.load(path))
+    body = got[got.index("int f(void)") :]
+    assert "X" not in body and body.count("return 0;") == 2
+
+
+def test_a_definition_is_retyped_only_where_its_parameters_are_not_its_types(tmp_path):
+    """An old-style definition's parameter its type promotes marks it retyped; a variadic
+    or prototyped definition is not."""
+    path = tmp_path / "retyped.c"
+    path.write_text(
+        "int v(int n, ...) { return n; }\nint a(int x[3], void g(void)) { return x[0]; }\n"
+        "int c(c) char c; { return c; }\n"
+    )
+    unit = front.load(path, args=["-std=gnu89"])
+    assert [f.decl.name for f in unit.functions if id(f) in unit.retyped] == ["c"]

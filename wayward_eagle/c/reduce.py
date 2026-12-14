@@ -4,6 +4,7 @@ what it does: sections, tails, early exits, flattened arms and extracted blocks
 
 from __future__ import annotations
 
+import contextvars
 import copy
 from collections import Counter
 from functools import partial
@@ -22,6 +23,7 @@ from .lockstep import lockstepped
 from .extract import STATUS, At, Piece, _extraction, _kinds, ending, extracted
 from .finish import finished
 from .fold import folded
+from .front import Opaque
 from .listflow import Graph, unpassed
 from .outline import outlined
 from .refine import INT8, Rotation, refined
@@ -54,6 +56,7 @@ from .stmt import (
     rebuild,
     returning,
     settled,
+    size,
     spliced,
     swap,
     unelsed,
@@ -139,18 +142,20 @@ def _cuts(body, fn):
 
 
 def weight(pieces):
-    """``(gotos, cognitive complexity)`` of ``pieces``, summed."""
+    """``(gotos, cognitive complexity, statements of the largest)`` of ``pieces``, the first
+    two summed."""
     return (
         sum(sum(gotos(p.items).values()) for p in pieces),
         sum(cost(p.items) for p in pieces),
+        max((size(p.items) for p in pieces), default=0),
     )
 
 
 def joins_outlined(body, name, fn):
     """``(body, fn, reduced)`` of function ``name`` with its joins outlined
     (:func:`~.outline.outlined`), the pieces of each outlined join extracted in turn, where
-    that leaves its pieces (:func:`reduced`) neither more gotos nor more cognitive complexity
-    and fewer of one; else of ``body`` and ``fn`` as they are."""
+    that leaves its pieces (:func:`reduced`) better by :func:`weight` in one measure and worse
+    in none; else of ``body`` and ``fn`` as they are."""
     plain = reduced(body, name, fn)
     new, joins = outlined(body, name, fn, _extraction, frozenset(_cuts(body, fn)))
     if not joins:
@@ -379,6 +384,10 @@ def _declared(tree, name):
     return c_ast.Decl(name, list(t.quals or []), None, [], [], tree, None, None)
 
 
+#: Whether a loop's counter may be declared in its ``for`` (C99 and later).
+LOOP_DECLS = contextvars.ContextVar("loop_decls", default=True)
+
+
 def declare(items, types):
     """``items`` with each variable of ``types`` they use declared in the innermost statement
     list holding every use that sets it before each read: at its first assignment there when
@@ -412,7 +421,12 @@ def _declare(items, names, types):
         if _initializes(st, v) and assigned_first(out, v):
             d.init, d.coord = st.rvalue, st.coord
             out[first] = d
-        elif isinstance(st, c_ast.For) and _initializes(st.init, v) and _alone(out, st, v):
+        elif (
+            LOOP_DECLS.get()
+            and isinstance(st, c_ast.For)
+            and _initializes(st.init, v)
+            and _alone(out, st, v)
+        ):
             d.init = st.init.rvalue
             out[first] = c_ast.For(c_ast.DeclList([d]), st.cond, st.next, st.stmt, st.coord)
         else:
@@ -478,6 +492,38 @@ def _params(fd):
     return out
 
 
+def _scopes(node, scope, out):
+    """Walk ``node`` with ``scope`` (name to its local ``Decl``, a parameter's ``None``) in
+    force, adding to ``out`` each name a reference resolves outside it or a local hides."""
+    if isinstance(node, c_ast.ID):
+        if node.name not in scope:
+            out.add(node.name)
+        return
+    if isinstance(node, c_ast.StructRef):
+        _scopes(node.name, scope, out)
+        return
+    if isinstance(node, c_ast.Decl):
+        if node.name in scope:
+            out.add(node.name)
+        scope[node.name] = node
+        for _, child in node.children():
+            _scopes(child, scope, out)
+        return
+    inner = dict(scope) if isinstance(node, (c_ast.Compound, c_ast.For)) else scope
+    for _, child in node.children():
+        _scopes(child, inner, out)
+
+
+def _merged(fd):
+    """The local names of ``fd`` a reference or another declaration of the name would share
+    once each local is one variable of its name: one hiding a parameter, an outer local or
+    a global the function also reads."""
+    out, names = set(), {n for n, _ in _params(fd)}
+    _scopes(fd.body, dict.fromkeys(names), out)
+    locals_ = {n.name for n in q.walk(fd.body) if isinstance(n, c_ast.Decl)}
+    return out & (locals_ | names)
+
+
 def _named_type(names, declname=None):
     return c_ast.TypeDecl(declname, [], None, c_ast.IdentifierType(names))
 
@@ -511,6 +557,7 @@ def reduce_function(
     recut=True,
     name=None,
     volatile=frozenset(),
+    loop_decls=True,
 ):
     """``[FuncDef]`` of C function ``fd`` rewritten (:func:`reduced`): the definitions of the
     :data:`~.shifts.HELPERS` they call first, then the functions it is cut into (each
@@ -522,14 +569,19 @@ def reduce_function(
     labelled pieces are cut again (:mod:`~wayward_eagle.c.recut`); ``name``: None, or a
     callable giving a piece (``FuncDef``) of the function a name (:func:`~.naming.named`);
     ``volatile``: names whose accesses are volatile beside those its declarations and
-    ``outer`` spell so (:func:`~.volatiles.scope`), all kept as they are."""
+    ``outer`` spell so (:func:`~.volatiles.scope`), all kept as they are; ``loop_decls``:
+    whether a ``for`` may declare its counter (C99)."""
     context = (frozenset(noreturn), status, outer, carries)
     volatile = frozenset(volatile)
-    with volatiles.scope(volatile | volatiles.declared(fd, outer, volatile)):
-        got = _reduce(fd, taken, context)
-        if recut:
-            got = cut_again(got, partial(_reduce, context=context), status, taken)
-        got = specialised(got, taken)
+    token = LOOP_DECLS.set(loop_decls)
+    try:
+        with volatiles.scope(volatile | volatiles.declared(fd, outer, volatile)):
+            got = _reduce(fd, taken, context)
+            if recut:
+                got = cut_again(got, partial(_reduce, context=context), status, taken)
+            got = specialised(got, taken)
+    finally:
+        LOOP_DECLS.reset(token)
     if name is not None:
         got = named(got, fd.decl.name, name, taken)
     return [definition(h) for h in helpers(got)] + got
@@ -552,10 +604,14 @@ def _reduce(fd, taken, context):
 
     try:
         types, body = normal()
+        if _merged(fd):
+            raise Unsupported("a local hides a name the function also means otherwise")
         if q.addressed(fd.body) & set(types):
             raise Unsupported("a local's address is taken")
         if any(isinstance(n, c_ast.Goto) and not isinstance(n.name, str) for n in q.walk(fd.body)):
             raise Unsupported("a computed goto")
+        if any(isinstance(n, Opaque) and n.text is None for n in q.walk(fd.body)):
+            raise Unsupported("a construct spelled by a macro that c_ast has no node for")
     except Unsupported:
         return [fd]
     names, name, shown = [n for n, _ in params], fd.decl.name, set()
@@ -785,6 +841,48 @@ def prototypes(functions):
     return [f.decl for f in functions[:-1] if "static" in f.decl.storage and not is_helper(f)]
 
 
+def _arity(fd):
+    """The number of parameters of function definition ``fd``, None when it is variadic."""
+    params = fd.decl.type.args.params if fd.decl.type.args else []
+    if any(isinstance(x, c_ast.EllipsisParam) for x in params):
+        return None
+    return sum(not (isinstance(x, c_ast.Typename) and _is_void(x.type)) for x in params)
+
+
+def _is_void(typ):
+    """Whether type tree ``typ`` is plain ``void``."""
+    return isinstance(typ, c_ast.TypeDecl) and getattr(typ.type, "names", None) == ["void"]
+
+
+def spliceable(unit):
+    """The ids of the function definitions of ``unit`` whose text a reduction may replace:
+    each spelled in the file itself, its begin, end and name outside macros, sharing its text
+    with no other definition, called nowhere with other than its number of parameters and
+    each parameter of the type the function takes (an old-style definition printed with a
+    prototype would no longer take such calls, nor promoted arguments)."""
+    spans = {}
+    for f in unit.functions:
+        info = unit.sema[f]
+        b, e, loc = info.begin, info.end, info.loc
+        if b is None or e is None or b.macro or e.macro or b.file != unit.path:
+            continue
+        if (loc is not None and loc.macro) or id(f) in unit.retyped:
+            continue
+        spans[id(f)] = (b.offset, e.offset + e.toklen, f)
+    calls = {}
+    for n in q.walk(unit.ast):
+        if isinstance(n, c_ast.FuncCall) and isinstance(n.name, c_ast.ID):
+            calls.setdefault(n.name.name, set()).add(len(n.args.exprs) if n.args else 0)
+    out = set()
+    for key, (lo, hi, f) in spans.items():
+        shared = any(lo < h and l < hi for k, (l, h, _) in spans.items() if k != key)
+        arity = _arity(f)
+        if shared or (arity is not None and calls.get(f.decl.name, {arity}) - {arity}):
+            continue
+        out.add(key)
+    return out
+
+
 def reduce_unit(unit, status=None, functions=None, carries=True, recut=True):
     """The C text of :class:`~wayward_eagle.c.Unit` ``unit`` with each function definition
     (of the names ``functions``, all when None) reduced (:func:`reduce_function`, with
@@ -792,12 +890,15 @@ def reduce_unit(unit, status=None, functions=None, carries=True, recut=True):
     first that calls it, the rest of the file as written."""
     from .printer import render  # pylint: disable=import-outside-toplevel
 
+    if b"__LINE__" in unit.text:
+        return unit.text.decode()
     noreturn = {s.name for s in unit.symbols.values() if s.noreturn}
     taken = {s.name for s in unit.symbols.values() if s.function is None}
     out, at, defined = [], 0, set()
     outer = declarators(unit)
+    ok = spliceable(unit)
     for f in unit.functions:
-        if functions is not None and f.decl.name not in functions:
+        if id(f) not in ok or functions is not None and f.decl.name not in functions:
             continue
         got = reduce_function(
             f,
@@ -808,14 +909,14 @@ def reduce_unit(unit, status=None, functions=None, carries=True, recut=True):
             carries=carries,
             recut=recut,
             volatile=volatiles.unit_names(unit, f),
+            loop_decls=unit.c99,
         )
         taken |= {g.decl.name for g in got}
         if got == [f]:
             continue
-        info = unit.sema[f]
         got = [g for g in got if not (is_helper(g) and g.decl.name in defined)]
         defined.update(g.decl.name for g in got if is_helper(g))
-        out.append(unit.text[at : info.begin.offset].decode())
+        out.append(unit.text[at : unit.sema[f].begin.offset].decode())
         out.append(render(prototypes(got) + got, unit.macros))
-        at = info.end.offset + info.end.toklen
+        at = unit.sema[f].end.offset + unit.sema[f].end.toklen
     return "".join(out) + unit.text[at:].decode()
