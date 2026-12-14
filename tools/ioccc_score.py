@@ -1,0 +1,334 @@
+"""Score the reducer on obfuscated C (docs/ioccc.md): ``ioccc_score.py [OUTDIR] [-j N]
+[--only GLOB] [--winners DIR] [--fetch]``. The IOCCC winners
+(https://github.com/ioccc-src/winner, at :data:`REV`) are fetched once into the gitignored
+``out/ioccc/winner``; each entry is built with its Makefile's flags, reduced, rebuilt and
+run on the original's probes. Outcomes, complexity and census sites before and after go to
+``OUTDIR/score.json`` (default ``out/ioccc/score``), a summary to stdout."""
+
+import argparse
+import concurrent.futures
+import fnmatch
+import json
+import multiprocessing
+import os
+import pathlib
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tarfile
+import urllib.request
+from collections import Counter
+
+from tqdm import tqdm
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+REV = "0464ef4f9b4e211259a41cac89fc5be0b8b10d8d"
+URL = f"https://codeload.github.com/ioccc-src/winner/tar.gz/{REV}"
+WINNERS = ROOT / "out" / "ioccc" / "winner"
+MAKEVARS = ("CSTD", "CDEFINE", "CINCLUDE", "LDFLAGS", "ENTRY", "PROG")
+KNOWN = {"X11_LIBDIR": "/usr/lib/x86_64-linux-gnu", "X11_INCDIR": "/usr/include"}
+PARSE_FLAGS = ("-D", "-U", "-std", "-include", "-I")
+LENIENT = [
+    "-Wno-error=implicit-int",
+    "-Wno-error=implicit-function-declaration",
+    "-Wno-error=int-conversion",
+    "-Wno-error=incompatible-pointer-types",
+]
+PERMISSIVE = [
+    "-w",
+    "-O1",
+    "-fcommon",
+    "-Wno-error=implicit-int",
+    "-Wno-error=implicit-function-declaration",
+    "-Wno-error=int-conversion",
+    "-Wno-error=incompatible-pointer-types",
+]
+OUTCOMES = (
+    "same",
+    "untestable",
+    "differs",
+    "reduced-no-build",
+    "reduce-error",
+    "reduce-timeout",
+    "no-parse",
+    "no-build",
+    "no-flags",
+)
+
+
+def fetch(dest=WINNERS, url=URL):
+    """``dest``, the winners tree at :data:`REV`, downloaded and unpacked there unless a
+    ``.rev`` file there already names it."""
+    stamp = dest / ".rev"
+    if stamp.is_file() and stamp.read_text().strip() == REV:
+        return dest
+    shutil.rmtree(dest, ignore_errors=True)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tgz = dest.with_suffix(".tar.gz")
+    with urllib.request.urlopen(url, timeout=600) as r, open(tgz, "wb") as f:
+        with tqdm(desc="winners", unit="B", unit_scale=True) as progress:
+            while chunk := r.read(1 << 20):
+                f.write(chunk)
+                progress.update(len(chunk))
+    with tarfile.open(tgz) as tar:
+        top = tar.getmembers()[0].name.split("/")[0]
+        tar.extractall(dest.parent, filter="data")
+    tgz.unlink()
+    (dest.parent / top).rename(dest)
+    stamp.write_text(REV + "\n")
+    return dest
+
+
+def makevars(path):
+    """``{name: value}`` of a Makefile's plain assignments, ``+=`` appended, ``${X}`` expanded;
+    ``None`` for a value that cannot be expanded."""
+    raw = {}
+    text = re.sub(r"\\\n", " ", path.read_text(errors="replace"))
+    for line in text.splitlines():
+        m = re.match(r"^([A-Za-z0-9_]+)\s*(\+?=)\s*(.*)$", line)
+        if m:
+            name, op, val = m.groups()
+            raw[name] = f"{raw.get(name, '')} {val}" if op == "+=" else val
+    raw = {**KNOWN, **raw}
+
+    def expand(val, depth=0):
+        if depth > 8 or "`" in val or "$(" in val:
+            return None
+        out, pos = [], 0
+        for m in re.finditer(r"\$\{([A-Za-z0-9_]+)\}", val):
+            sub = raw.get(m.group(1))
+            sub = None if sub is None else expand(sub, depth + 1)
+            if sub is None:
+                return None
+            out += [val[pos : m.start()], sub]
+            pos = m.end()
+        return "".join(out + [val[pos:]]).strip()
+
+    return {k: expand(raw.get(k, "")) for k in MAKEVARS}
+
+
+def entries(root, only):
+    """Each ``(YEAR/NAME, directory)`` of the winners checkout matching glob ``only``."""
+    for mk in sorted(root.glob("[12][0-9][0-9][0-9]/*/Makefile")):
+        name = f"{mk.parent.parent.name}/{mk.parent.name}"
+        if fnmatch.fnmatch(name, only):
+            yield name, mk.parent
+
+
+def build(src, flags, out, cwd):
+    """Compile ``src`` to ``out``; True when it builds."""
+    cc, ld = flags
+    run = subprocess.run(
+        ["gcc", *PERMISSIVE, *cc, src.name, "-o", str(out), *ld, "-lm"],
+        cwd=cwd,
+        capture_output=True,
+        timeout=120,
+        check=False,
+    )
+    return run.returncode == 0
+
+
+def probe(exe, cwd, stdin, timeout):
+    """``(exit code or 'timeout', stdout, stderr)`` of ``exe`` run with no arguments."""
+    env = {"PATH": "/usr/bin:/bin", "TERM": "dumb", "LANG": "C", "COLUMNS": "80", "LINES": "24"}
+    with open(stdin, "rb") as f:
+        try:
+            run = subprocess.run(
+                [str(exe)],
+                cwd=cwd,
+                stdin=f,
+                capture_output=True,
+                timeout=timeout,
+                env=env,
+                check=False,
+            )
+            return run.returncode, run.stdout[: 1 << 20], run.stderr[: 1 << 16]
+        except subprocess.TimeoutExpired:
+            return "timeout", b"", b""
+
+
+def probes(exe, cwd, stdins, timeout):
+    """Each probe's result, run twice: ``None`` for one whose two runs differ or time out."""
+    out = []
+    for s in stdins:
+        a, b = probe(exe, cwd, s, timeout), probe(exe, cwd, s, timeout)
+        out.append(a if a == b and a[0] != "timeout" else None)
+    return out
+
+
+def flags_of(var):
+    """``(compile flags, link flags)`` from an entry's Makefile values."""
+    cc = shlex.split(" ".join(var[k] for k in ("CSTD", "CDEFINE", "CINCLUDE")))
+    return cc, shlex.split(var["LDFLAGS"])
+
+
+def parse_args(cc):
+    """The flags of ``cc`` clang parses with, each separate operand kept, then :data:`LENIENT`."""
+    out, keep = [], False
+    for a in cc:
+        if keep or a.startswith(PARSE_FLAGS):
+            out.append(a)
+            keep = not keep and a in PARSE_FLAGS
+    return out + LENIENT
+
+
+def census_of(path, cc):
+    """``(summed complexity, largest complexity, functions, sites per class)`` of ``path``."""
+    from wayward_eagle import census  # pylint: disable=import-outside-toplevel
+
+    rep = census.census(str(path), args=parse_args(cc))
+    cx = list(rep.complexity.values())
+    counts = {k: v for k, v in rep.counts().items() if v and k != "cognitive-complexity"}
+    return sum(cx), max(cx, default=0), len(cx), counts
+
+
+def reduce_file(src, out, cc):
+    """Reduce ``src``, parsed with the flags of ``cc`` clang takes, to ``out``."""
+    # pylint: disable=import-outside-toplevel
+    from pycparser import c_ast
+    from wayward_eagle.c import load, reduce_unit
+
+    sys.setrecursionlimit(max(sys.getrecursionlimit(), 20000))
+    status = c_ast.TypeDecl(None, [], None, c_ast.IdentifierType(["int"]))
+    out.write_text(reduce_unit(load(str(src), args=parse_args(cc)), status))
+
+
+def isolated(fn, timeout, *args):
+    """Run ``fn(*args)`` in a child process: ``(failure or None, result, error text)``."""
+    ctx = multiprocessing.get_context("forkserver")
+    pool = concurrent.futures.ProcessPoolExecutor(1, mp_context=ctx)
+    fut = pool.submit(fn, *args)
+    try:
+        return None, fut.result(timeout=timeout), ""
+    except concurrent.futures.TimeoutError:
+        for p in pool._processes.values():  # pylint: disable=protected-access
+            p.kill()
+        return "timeout", None, ""
+    except Exception as e:  # pylint: disable=broad-exception-caught
+        first = str(e).splitlines()[0][:200] if str(e) else ""
+        return "error", None, f"{type(e).__name__}: {first}"
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+
+
+def resolve(entry):
+    """``(source name, compile flags, link flags)`` of an entry, or ``None``."""
+    var = makevars(entry / "Makefile")
+    if any(var[k] is None for k in MAKEVARS) or not var["PROG"]:
+        return None
+    src_name = f"{var['PROG']}.c"
+    if not (entry / src_name).is_file():
+        return None
+    return src_name, *flags_of(var)
+
+
+def behaviour(orig, red, stdins, timeout):
+    """``(outcome, probes compared)`` of the two builds on the same probes."""
+    a = probes(orig / "a.out", orig, stdins, timeout)
+    b = probes(red / "a.out", red, stdins, timeout)
+    pairs = [(x, y) for x, y in zip(a, b) if x is not None]
+    if not pairs:
+        return "untestable", 0
+    return ("same" if all(x == y for x, y in pairs) else "differs"), len(pairs)
+
+
+def score(name, entry, outdir, timeout, reduce_timeout):
+    """One entry's outcome and measures."""
+    rec = {"entry": name}
+    got = resolve(entry)
+    if got is None:
+        return {**rec, "outcome": "no-flags"}
+    src_name, cc, ld = got
+    orig, red = outdir / name / "orig", outdir / name / "reduced"
+    shutil.rmtree(outdir / name, ignore_errors=True)
+    shutil.copytree(entry, orig, symlinks=True)
+    shutil.copytree(entry, red, symlinks=True)
+    if not build(orig / src_name, (cc, ld), orig / "a.out", orig):
+        return {**rec, "outcome": "no-build"}
+    err, rec["before"], msg = isolated(census_of, reduce_timeout, orig / src_name, cc)
+    if err:
+        return {**rec, "outcome": "no-parse", "error": msg}
+    err, _, msg = isolated(reduce_file, reduce_timeout, orig / src_name, red / src_name, cc)
+    if err:
+        return {**rec, "outcome": f"reduce-{err}", "error": msg}
+    rec["after"] = isolated(census_of, reduce_timeout, red / src_name, cc)[1]
+    if not build(red / src_name, (cc, ld), red / "a.out", red):
+        return {**rec, "outcome": "reduced-no-build"}
+    stdins = ["/dev/null", str(entry / src_name)]
+    rec["outcome"], rec["probes"] = behaviour(orig, red, stdins, timeout)
+    return rec
+
+
+def totals(label, rs):
+    """Print the complexity totals of results ``rs``."""
+    b, a = sum(r["before"][0] for r in rs), sum(r["after"][0] for r in rs)
+    mb, ma = sum(r["before"][1] for r in rs), sum(r["after"][1] for r in rs)
+    lower = sum(r["after"][0] < r["before"][0] for r in rs)
+    higher = sum(r["after"][0] > r["before"][0] for r in rs)
+    print(
+        f"{label}: {len(rs)} entries, complexity {b} -> {a}, "
+        f"largest per entry summed {mb} -> {ma}, lower {lower}, higher {higher}"
+    )
+
+
+def summary(results):
+    """Print outcome counts, complexity totals and census sites per class."""
+    got = Counter(r["outcome"] for r in results)
+    print(f"entries {len(results)}")
+    for o in OUTCOMES:
+        print(f"  {o:18} {got[o]}")
+    both = [r for r in results if r.get("before") and r.get("after")]
+    kept = [r for r in both if r["outcome"] in ("same", "untestable")]
+    totals("reduced", both)
+    totals("reduced, not shown to differ", kept)
+    cb, ca = Counter(), Counter()
+    for r in both:
+        cb.update(r["before"][3])
+        ca.update(r["after"][3])
+    print("census sites, reduced entries:")
+    for k in sorted(set(cb) | set(ca), key=lambda k: -cb[k]):
+        print(f"  {k:28} {cb[k]:6} -> {ca[k]}")
+
+
+def main(argv=None):
+    """Score every matching entry, ``jobs`` at a time, or summarise an earlier score."""
+    ap = argparse.ArgumentParser()
+    ap.add_argument("outdir", type=pathlib.Path, nargs="?", default=ROOT / "out/ioccc/score")
+    ap.add_argument(
+        "--winners", type=pathlib.Path, help="a winners tree instead of the fetched one"
+    )
+    ap.add_argument("-j", "--jobs", type=int, default=len(os.sched_getaffinity(0)))
+    ap.add_argument("--only", default="*", help="entries as a YEAR/NAME glob")
+    ap.add_argument("--timeout", type=float, default=3.0, help="seconds per probe run")
+    ap.add_argument("--reduce-timeout", type=float, default=600.0)
+    ap.add_argument("--summary", action="store_true", help="summarise OUTDIR/score.json")
+    ap.add_argument("--fetch", action="store_true", help="only fetch the winners")
+    args = ap.parse_args(argv)
+    out = args.outdir / "score.json"
+    if args.summary:
+        summary(json.loads(out.read_text()))
+        return 0
+    if args.fetch:
+        fetch()
+        return 0
+    args.outdir.mkdir(parents=True, exist_ok=True)
+    todo = list(entries(args.winners or fetch(), args.only))
+    results = []
+    with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+        futs = [
+            pool.submit(score, n, e, args.outdir, args.timeout, args.reduce_timeout)
+            for n, e in todo
+        ]
+        done = concurrent.futures.as_completed(futs)
+        for fut in tqdm(done, total=len(futs), desc="ioccc", unit="entry"):
+            results.append(fut.result())
+    results.sort(key=lambda r: r["entry"])
+    out.write_text(json.dumps(results, indent=1))
+    summary(results)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
