@@ -8,6 +8,7 @@ import sys
 from pycparser import c_ast
 
 from .c import load, reduce_unit
+from .c.reduce import BYTES
 from .census import READERS, census_all
 
 
@@ -52,9 +53,9 @@ def main(argv=None):
             load(args.file, args.include), status, carries=args.carries, recut=args.recut
         )
         if args.out is None:
-            sys.stdout.write(text)
+            sys.stdout.buffer.write(text.encode(errors=BYTES))
         else:
-            with open(args.out, "w", encoding="utf-8") as f:
+            with open(args.out, "w", encoding="utf-8", errors=BYTES) as f:
                 f.write(text)
         return 0
     readers = READERS if args.readers is None else args.readers

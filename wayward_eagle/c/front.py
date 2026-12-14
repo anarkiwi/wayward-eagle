@@ -11,12 +11,15 @@ import copy
 import functools
 import pathlib
 import platform
+import re
 import subprocess
 from typing import NamedTuple
 
 import orjson
 import ziglang
 from pycparser import c_ast, c_parser
+
+from .spelling import BUILTIN_MACROS, C89, STATEMENTS, types_of, whole_definition
 
 ZIG = pathlib.Path(ziglang.__file__).parent
 #: The targets :func:`dump` parses for: the host, and one whose ``int`` is 16 bits wide.
@@ -74,12 +77,13 @@ class Info:  # pylint: disable=too-few-public-methods,too-many-instance-attribut
         "value",
         "group",
         "loc",
+        "tail",
     )
 
     def __init__(self, kind, typ, begin, end, spelling):
         self.kind, self.type, self.begin, self.end, self.spelling = kind, typ, begin, end, spelling
         self.casts, self.ref, self.cast, self.value, self.group = (), None, None, None, None
-        self.loc = None
+        self.loc = self.tail = None
 
     @property
     def converted(self):
@@ -132,7 +136,9 @@ LITERALS = {
     "FixedPointLiteral": "double",
 }
 #: Kinds that are their only child as far as ``c_ast`` is concerned.
-TRANSPARENT = frozenset(("ParenExpr", "ConstantExpr", "FullExpr", "ExprWithCleanups"))
+TRANSPARENT = frozenset(
+    ("ParenExpr", "ConstantExpr", "FullExpr", "ExprWithCleanups", "MaterializeTemporaryExpr")
+)
 #: How clang's type printer appends a function type's attributes.
 ATTRIBUTE = " __attribute__(("
 LABELS = (c_ast.Case, c_ast.Default)
@@ -216,7 +222,7 @@ class Unit:  # pylint: disable=too-many-instance-attributes
         self.path, self.ast, self.sema, self.symbols, self.target = path, ast, sema, symbols, target
         self.macros, self.types = macros or {}, types or Types()
         self.functions = [d for d in ast.ext if isinstance(d, c_ast.FuncDef)]
-        self._text = None
+        self._text, self.c99, self.retyped = None, True, set()
 
     @property
     def text(self):
@@ -276,8 +282,9 @@ class _Import:  # pylint: disable=too-many-public-methods,too-many-instance-attr
     def __init__(self, path):
         self.path, self.file, self.line = path, "", 0
         self.sema, self.symbols, self.canon, self.types = {}, {}, {}, Types()
+        self.fields = {}
         self.texts, self.labels, self.gotos, self.function = {}, {}, [], None
-        self.macros, self.commas = {}, set()
+        self.macros, self.commas, self.retyped = {}, set(), set()
 
     # Locations.
 
@@ -300,15 +307,15 @@ class _Import:  # pylint: disable=too-many-public-methods,too-many-instance-attr
         return b, b
 
     def _range(self, j):
-        """``(begin, end, spelling of begin, location)`` of JSON node ``j`` (a declaration's
-        location is its name's), its location first."""
+        """``(begin, end, spelling of begin, location, spelling of end)`` of JSON node ``j`` (a
+        declaration's location is its name's), its location first."""
         loc = self._loc(j["loc"])[0] if "loc" in j else None
         r = j.get("range")
         if not r:
-            return None, None, None, loc
+            return None, None, None, loc, None
         b, s = self._loc(r.get("begin"))
-        e, _ = self._loc(r.get("end"))
-        return b, e, s, loc
+        e, t = self._loc(r.get("end"))
+        return b, e, s, loc, t
 
     def skip(self, j):
         """Track the locations of a JSON subtree not converted; record its declarations."""
@@ -380,9 +387,9 @@ class _Import:  # pylint: disable=too-many-public-methods,too-many-instance-attr
 
     def info(self, node, j, rng):
         """Record and return the :class:`Info` of ``node`` from JSON ``j`` at ``rng``."""
-        b, e, s, loc = rng
+        b, e, s, loc, t = rng
         info = self.sema[node] = Info(j["kind"], _type(j), b, e, s)
-        info.loc = loc
+        info.loc, info.tail = loc, t
         self._outermost(node, _expansion(info))
         if b is not None:
             node.coord = c_parser.Coord(b.file, b.line, b.col)
@@ -397,11 +404,22 @@ class _Import:  # pylint: disable=too-many-public-methods,too-many-instance-attr
                 self._outermost(c, outer)
                 continue
             x = _expansion(ci)
-            if x is None or x == outer or c in self.macros:
+            if x is None or x == outer or c in self.macros or isinstance(c, STATEMENTS):
                 continue
             name = self.token(ci.begin)
-            if name and not self._function_like(ci.begin):
+            if name and not self._function_like(ci.begin) and self._whole(name, ci):
                 self.macros[c] = name
+
+    def _whole(self, name, info):
+        """Whether the node of ``info`` spells the whole replacement list of object-like macro
+        ``name`` (but parentheses around it): its first token begins the ``#define`` of ``name``
+        and its last ends that line."""
+        if name in BUILTIN_MACROS:
+            return True
+        b, t = info.spelling, info.tail
+        if b is None or t is None or b.file != t.file or self.token(b) is None:
+            return False
+        return whole_definition(self.texts[b.file], name, b.offset, (t.offset, t.toklen))
 
     def _function_like(self, loc):
         """Whether the macro named at ``loc`` is invoked with arguments."""
@@ -476,6 +494,8 @@ class _Import:  # pylint: disable=too-many-public-methods,too-many-instance-attr
         else:
             cls = c_ast.Union if j.get("tagUsed") == "union" else c_ast.Struct
             node = cls(name, members if j.get("completeDefinition") else None)
+            if name and j.get("completeDefinition"):
+                self.fields[f"{j.get('tagUsed', 'struct')} {name}"] = [m.name for m in members]
         self.info(node, j, rng)
         return node
 
@@ -493,6 +513,8 @@ class _Import:  # pylint: disable=too-many-public-methods,too-many-instance-attr
         sym = self._symbol(j)
         ftype = self.types.tree(_type(j).qual.split(ATTRIBUTE)[0])
         if not isinstance(ftype, c_ast.FuncDecl):
+            ftype = self.types.tree(_type(j).canon.split(ATTRIBUTE)[0])
+        if not isinstance(ftype, c_ast.FuncDecl):
             ftype = c_ast.FuncDecl(None, ftype)
         self.function, self.labels, self.gotos = sym.id, {}, []
         params, body = [], None
@@ -507,6 +529,7 @@ class _Import:  # pylint: disable=too-many-public-methods,too-many-instance-attr
         for goto, label in self.gotos:
             goto.name = self.labels.get(label, goto.name)
         self.function = None
+        retyped = params and types_of(ftype.args) != types_of(c_ast.ParamList(params))
         if params:
             ftype.args = c_ast.ParamList(params)
         named(ftype, j["name"])
@@ -531,6 +554,8 @@ class _Import:  # pylint: disable=too-many-public-methods,too-many-instance-attr
             sym.node = sym.node or decl
             return decl
         node = sym.node = c_ast.FuncDef(decl, None, body)
+        if retyped:
+            self.retyped.add(id(node))
         self.sema[node] = info
         node.coord = decl.coord
         return node
@@ -568,7 +593,7 @@ class _Import:  # pylint: disable=too-many-public-methods,too-many-instance-attr
         method = getattr(self, "s_" + kind, None)
         if method is not None:
             return method(j, self._range(j))
-        if kind.endswith(("Expr", "Operator", "Literal")):
+        if kind.endswith(("Expr", "Operator", "Literal")) or kind in TRANSPARENT:
             return self.expr(j)
         return self.opaque(j, self._range(j))
 
@@ -868,12 +893,32 @@ class _Import:  # pylint: disable=too-many-public-methods,too-many-instance-attr
         return node
 
     def e_InitListExpr(self, j, rng):  # pylint: disable=invalid-name
-        """``{a, b}``"""
-        exprs = [
-            self.expr(k) for k in j.get("inner", ()) if k.get("kind") != "ImplicitValueInitExpr"
-        ]
-        for k in j.get("array_filler", ()):
-            self.skip(k)
+        """``{a, b}``, each element after one left out designated, a union's by its member;
+        a structure whose members are unknown, past such a gap, kept as written."""
+        if "array_filler" in j:
+            self.skip(j["array_filler"][0])
+            items, names = j["array_filler"][1:], None
+        else:
+            items, names = j.get("inner", ()), None
+        typ = _type(j)
+        qual = re.sub(r"^((const|volatile)\s+)*", "", typ.canon)
+        if "field" in j:
+            names = [j["field"]["name"]]
+        elif not qual.endswith("]"):
+            names = self.fields.get(qual)
+        exprs, gap = [], False
+        for i, k in enumerate(items):
+            if k.get("kind") == "ImplicitValueInitExpr":
+                gap = True
+                continue
+            e = self.expr(k)
+            if "field" in j or (gap and names is not None and names[i] is not None):
+                e = c_ast.NamedInitializer([c_ast.ID(names[i])], e)
+            elif gap and qual.endswith("]"):
+                e = c_ast.NamedInitializer([c_ast.Constant("int", str(i))], e)
+            elif gap:
+                return self.opaque(j, rng)
+            exprs.append(e)
         node = c_ast.InitList(exprs)
         self.info(node, j, rng)
         return node
@@ -928,4 +973,7 @@ def load(path, include=(), args=(), target=HOST):
     data = orjson.loads(dump(path, [*(f"-I{d}" for d in include), *args], target))
     imp = _Import(path)
     ext = imp.unit(data)
-    return Unit(path, c_ast.FileAST(ext), imp.sema, imp.symbols, target, imp.macros, imp.types)
+    unit = Unit(path, c_ast.FileAST(ext), imp.sema, imp.symbols, target, imp.macros, imp.types)
+    unit.c99 = not any(a in C89 for a in args)
+    unit.retyped = imp.retyped
+    return unit

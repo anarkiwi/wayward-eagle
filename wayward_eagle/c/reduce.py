@@ -4,7 +4,9 @@ what it does: sections, tails, early exits, flattened arms and extracted blocks
 
 from __future__ import annotations
 
+import contextvars
 import copy
+import re
 from collections import Counter
 from functools import partial
 from typing import Callable, NamedTuple
@@ -22,6 +24,7 @@ from .lockstep import lockstepped
 from .extract import STATUS, At, Piece, _extraction, _kinds, ending, extracted
 from .finish import finished
 from .fold import folded
+from .front import Opaque
 from .listflow import Graph, unpassed
 from .outline import outlined
 from .refine import INT8, Rotation, refined
@@ -54,6 +57,7 @@ from .stmt import (
     rebuild,
     returning,
     settled,
+    size,
     spliced,
     swap,
     unelsed,
@@ -139,18 +143,20 @@ def _cuts(body, fn):
 
 
 def weight(pieces):
-    """``(gotos, cognitive complexity)`` of ``pieces``, summed."""
+    """``(gotos, cognitive complexity, statements of the largest)`` of ``pieces``, the first
+    two summed."""
     return (
         sum(sum(gotos(p.items).values()) for p in pieces),
         sum(cost(p.items) for p in pieces),
+        max((size(p.items) for p in pieces), default=0),
     )
 
 
 def joins_outlined(body, name, fn):
     """``(body, fn, reduced)`` of function ``name`` with its joins outlined
     (:func:`~.outline.outlined`), the pieces of each outlined join extracted in turn, where
-    that leaves its pieces (:func:`reduced`) neither more gotos nor more cognitive complexity
-    and fewer of one; else of ``body`` and ``fn`` as they are."""
+    that leaves its pieces (:func:`reduced`) better by :func:`weight` in one measure and worse
+    in none; else of ``body`` and ``fn`` as they are."""
     plain = reduced(body, name, fn)
     new, joins = outlined(body, name, fn, _extraction, frozenset(_cuts(body, fn)))
     if not joins:
@@ -379,6 +385,10 @@ def _declared(tree, name):
     return c_ast.Decl(name, list(t.quals or []), None, [], [], tree, None, None)
 
 
+#: Whether a loop's counter may be declared in its ``for`` (C99 and later).
+LOOP_DECLS = contextvars.ContextVar("loop_decls", default=True)
+
+
 def declare(items, types):
     """``items`` with each variable of ``types`` they use declared in the innermost statement
     list holding every use that sets it before each read: at its first assignment there when
@@ -412,7 +422,12 @@ def _declare(items, names, types):
         if _initializes(st, v) and assigned_first(out, v):
             d.init, d.coord = st.rvalue, st.coord
             out[first] = d
-        elif isinstance(st, c_ast.For) and _initializes(st.init, v) and _alone(out, st, v):
+        elif (
+            LOOP_DECLS.get()
+            and isinstance(st, c_ast.For)
+            and _initializes(st.init, v)
+            and _alone(out, st, v)
+        ):
             d.init = st.init.rvalue
             out[first] = c_ast.For(c_ast.DeclList([d]), st.cond, st.next, st.stmt, st.coord)
         else:
@@ -478,6 +493,38 @@ def _params(fd):
     return out
 
 
+def _scopes(node, scope, out):
+    """Walk ``node`` with ``scope`` (name to its local ``Decl``, a parameter's ``None``) in
+    force, adding to ``out`` each name a reference resolves outside it or a local hides."""
+    if isinstance(node, c_ast.ID):
+        if node.name not in scope:
+            out.add(node.name)
+        return
+    if isinstance(node, c_ast.StructRef):
+        _scopes(node.name, scope, out)
+        return
+    if isinstance(node, c_ast.Decl):
+        if node.name in scope:
+            out.add(node.name)
+        scope[node.name] = node
+        for _, child in node.children():
+            _scopes(child, scope, out)
+        return
+    inner = dict(scope) if isinstance(node, (c_ast.Compound, c_ast.For)) else scope
+    for _, child in node.children():
+        _scopes(child, inner, out)
+
+
+def _merged(fd):
+    """The local names of ``fd`` a reference or another declaration of the name would share
+    once each local is one variable of its name: one hiding a parameter, an outer local or
+    a global the function also reads."""
+    out, names = set(), {n for n, _ in _params(fd)}
+    _scopes(fd.body, dict.fromkeys(names), out)
+    locals_ = {n.name for n in q.walk(fd.body) if isinstance(n, c_ast.Decl)}
+    return out & (locals_ | names)
+
+
 def _named_type(names, declname=None):
     return c_ast.TypeDecl(declname, [], None, c_ast.IdentifierType(names))
 
@@ -511,6 +558,7 @@ def reduce_function(
     recut=True,
     name=None,
     volatile=frozenset(),
+    loop_decls=True,
 ):
     """``[FuncDef]`` of C function ``fd`` rewritten (:func:`reduced`): the definitions of the
     :data:`~.shifts.HELPERS` they call first, then the functions it is cut into (each
@@ -522,14 +570,19 @@ def reduce_function(
     labelled pieces are cut again (:mod:`~wayward_eagle.c.recut`); ``name``: None, or a
     callable giving a piece (``FuncDef``) of the function a name (:func:`~.naming.named`);
     ``volatile``: names whose accesses are volatile beside those its declarations and
-    ``outer`` spell so (:func:`~.volatiles.scope`), all kept as they are."""
+    ``outer`` spell so (:func:`~.volatiles.scope`), all kept as they are; ``loop_decls``:
+    whether a ``for`` may declare its counter (C99)."""
     context = (frozenset(noreturn), status, outer, carries)
     volatile = frozenset(volatile)
-    with volatiles.scope(volatile | volatiles.declared(fd, outer, volatile)):
-        got = _reduce(fd, taken, context)
-        if recut:
-            got = cut_again(got, partial(_reduce, context=context), status, taken)
-        got = specialised(got, taken)
+    token = LOOP_DECLS.set(loop_decls)
+    try:
+        with volatiles.scope(volatile | volatiles.declared(fd, outer, volatile)):
+            got = _reduce(fd, taken, context)
+            if recut:
+                got = cut_again(got, partial(_reduce, context=context), status, taken)
+            got = specialised(got, taken)
+    finally:
+        LOOP_DECLS.reset(token)
     if name is not None:
         got = named(got, fd.decl.name, name, taken)
     return [definition(h) for h in helpers(got)] + got
@@ -552,10 +605,14 @@ def _reduce(fd, taken, context):
 
     try:
         types, body = normal()
+        if _merged(fd):
+            raise Unsupported("a local hides a name the function also means otherwise")
         if q.addressed(fd.body) & set(types):
             raise Unsupported("a local's address is taken")
         if any(isinstance(n, c_ast.Goto) and not isinstance(n.name, str) for n in q.walk(fd.body)):
             raise Unsupported("a computed goto")
+        if any(isinstance(n, Opaque) and n.text is None for n in q.walk(fd.body)):
+            raise Unsupported("a construct spelled by a macro that c_ast has no node for")
     except Unsupported:
         return [fd]
     names, name, shown = [n for n, _ in params], fd.decl.name, set()
@@ -781,23 +838,111 @@ def _void():
 def prototypes(functions):
     """The declarations of the ``static`` functions of ``functions`` (``FuncDef``, as
     :func:`reduce_function` returns them) but the last, the function cut, and the helpers
-    (:func:`~.shifts.is_helper`), each defined before its callers."""
-    return [f.decl for f in functions[:-1] if "static" in f.decl.storage and not is_helper(f)]
+    (:func:`~.shifts.is_helper`), each defined before its callers; and the function cut's,
+    when a piece before it calls it."""
+    out = [f.decl for f in functions[:-1] if "static" in f.decl.storage and not is_helper(f)]
+    if functions and any(
+        isinstance(n, c_ast.FuncCall) and q.callee(n) == functions[-1].decl.name
+        for f in functions[:-1]
+        for n in q.walk(f.body)
+    ):
+        out.append(functions[-1].decl)
+    return out
+
+
+def _arity(fd):
+    """The number of parameters of function definition ``fd``, None when it is variadic."""
+    params = fd.decl.type.args.params if fd.decl.type.args else []
+    if any(isinstance(x, c_ast.EllipsisParam) for x in params):
+        return None
+    return sum(not (isinstance(x, c_ast.Typename) and q.is_void(x.type)) for x in params)
+
+
+#: A preprocessor directive other than ``#line``: one a printed definition would lose.
+DIRECTIVE = re.compile(rb"^[ \t]*#[ \t]*(?!line\b|\d)\w", re.M)
+
+
+#: A macro definition, its name.
+MACRO = re.compile(rb"^[ \t]*#[ \t]*define[ \t]+(\w+)", re.M)
+#: The error handler :func:`reduce_unit`'s text keeps a file's bytes that are not UTF-8
+#: with: written with it too, the file is as it was.
+BYTES = "surrogateescape"
+
+
+def _utf8(text):
+    try:
+        text.decode()
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def _names(f):
+    """The identifiers definition ``f`` declares or names."""
+    out = {n.name for n in q.walk(f) if isinstance(n, c_ast.ID)}
+    return out | {n.name for n in q.walk(f) if isinstance(n, c_ast.Decl) and n.name}
+
+
+def _defined(unit):
+    """The names ``unit``'s file defines a macro of."""
+    return {m.decode() for m in MACRO.findall(unit.text)}
+
+
+def _span(unit, f, macros):
+    """``(begin, end)`` offsets of definition ``f``'s own text in ``unit``'s file: spelled
+    there in UTF-8, its begin, end and name outside macros, holding no directive but
+    ``#line``, its parameters of the types the function takes, naming nothing the file
+    defines a macro of (``macros``: printed, the name would expand); else None."""
+    info = unit.sema[f]
+    b, e, loc = info.begin, info.end, info.loc
+    if b is None or e is None or b.macro or e.macro or b.file != unit.path:
+        return None
+    if (loc is not None and loc.macro) or id(f) in unit.retyped:
+        return None
+    text = unit.text[b.offset : e.offset + e.toklen]
+    if DIRECTIVE.search(text) or not _utf8(text) or _names(f) & macros:
+        return None
+    return b.offset, e.offset + e.toklen
+
+
+def spliceable(unit):
+    """The ids of the function definitions of ``unit`` whose text a reduction may replace:
+    each with a :func:`_span` no other definition's overlaps, called with its number of
+    parameters (with a prototype an old-style definition would no longer take such calls,
+    nor promoted arguments)."""
+    macros = _defined(unit)
+    spans = {id(f): (*s, f) for f in unit.functions if (s := _span(unit, f, macros)) is not None}
+    calls = {}
+    for n in q.walk(unit.ast):
+        if isinstance(n, c_ast.FuncCall) and isinstance(n.name, c_ast.ID):
+            calls.setdefault(n.name.name, set()).add(len(n.args.exprs) if n.args else 0)
+    out = set()
+    for key, (lo, hi, f) in spans.items():
+        shared = any(lo < h and l < hi for k, (l, h, _) in spans.items() if k != key)
+        arity = _arity(f)
+        if shared or (arity is not None and calls.get(f.decl.name, {arity}) - {arity}):
+            continue
+        out.add(key)
+    return out
 
 
 def reduce_unit(unit, status=None, functions=None, carries=True, recut=True):
     """The C text of :class:`~wayward_eagle.c.Unit` ``unit`` with each function definition
     (of the names ``functions``, all when None) reduced (:func:`reduce_function`, with
     ``carries`` and ``recut``) in place, each :data:`~.shifts.HELPERS` defined with the
-    first that calls it, the rest of the file as written."""
+    first that calls it, the rest of the file as written: its bytes that are not UTF-8 are
+    held as :data:`BYTES` holds them."""
     from .printer import render  # pylint: disable=import-outside-toplevel
 
+    if b"__LINE__" in unit.text:
+        return unit.text.decode(errors=BYTES)
     noreturn = {s.name for s in unit.symbols.values() if s.noreturn}
     taken = {s.name for s in unit.symbols.values() if s.function is None}
     out, at, defined = [], 0, set()
     outer = declarators(unit)
+    ok = spliceable(unit)
     for f in unit.functions:
-        if functions is not None and f.decl.name not in functions:
+        if id(f) not in ok or functions is not None and f.decl.name not in functions:
             continue
         got = reduce_function(
             f,
@@ -808,14 +953,14 @@ def reduce_unit(unit, status=None, functions=None, carries=True, recut=True):
             carries=carries,
             recut=recut,
             volatile=volatiles.unit_names(unit, f),
+            loop_decls=unit.c99,
         )
         taken |= {g.decl.name for g in got}
         if got == [f]:
             continue
-        info = unit.sema[f]
         got = [g for g in got if not (is_helper(g) and g.decl.name in defined)]
         defined.update(g.decl.name for g in got if is_helper(g))
-        out.append(unit.text[at : info.begin.offset].decode())
+        out.append(unit.text[at : unit.sema[f].begin.offset].decode(errors=BYTES))
         out.append(render(prototypes(got) + got, unit.macros))
-        at = info.end.offset + info.end.toklen
-    return "".join(out) + unit.text[at:].decode()
+        at = unit.sema[f].end.offset + unit.sema[f].end.toklen
+    return "".join(out) + unit.text[at:].decode(errors=BYTES)

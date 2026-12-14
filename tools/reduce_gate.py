@@ -14,7 +14,7 @@ from tqdm import tqdm
 
 from wayward_eagle import census
 from wayward_eagle.c import front
-from wayward_eagle.c.reduce import reduce_unit
+from wayward_eagle.c.reduce import BYTES, reduce_unit
 
 
 def owner(name, originals):
@@ -57,7 +57,7 @@ def main(argv=None):  # pylint: disable=too-many-locals
         start = time.time()
         unit = front.load(lifted, include)
         loaded = time.time()
-        (out / f"{name}.c").write_text(reduce_unit(unit, status), encoding="utf-8")
+        (out / f"{name}.c").write_text(reduce_unit(unit, status), "utf-8", BYTES)
         done = time.time()
         originals = {f.decl.name for f in unit.functions}
         base = scores(lifted, include, originals)
