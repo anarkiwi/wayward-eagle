@@ -72,7 +72,12 @@ Nodes are keyed by identity; build new nodes rather than changing imported ones.
   `name`, `type`, `storage`, `attrs` (clang attribute kinds, `"PureAttr"`), `noreturn`,
   `function` (the id of the function it is local to, None at file scope), `node`.
 - `unit.macros`: `{node: name}` of each outermost expansion of an object-like macro, so the
-  renderer prints `R2` rather than its expansion.
+  renderer prints `R2` rather than its expansion. A node is recorded only where it is an
+  expression spelling the macro's whole replacement list (parentheses around it aside), or
+  for the build-time macros (`__DATE__`, `__TIME__`, `__FILE__`, ...); any other node is
+  printed expanded.
+- `unit.retyped`: the ids of the definitions whose parameters are declared with other types
+  than the function's (an old-style definition whose `char` parameter is promoted to `int`).
 
 `Unit` methods: `line(node)`, `span(node)` (first and last line), `range(node)` (begin and
 end `Loc`; the end token runs to `end.offset + end.toklen`), `source(node)` (the text as
@@ -162,6 +167,15 @@ A file whose text expands `__LINE__` is returned as written: reprinting a functi
 lines after it, and so the values `__LINE__` takes.
 A unit parsed with a standard before C99 (`Unit.c99` false: `-ansi`, `-std=c89`, `-std=gnu90`, ...) is
 reduced with `loop_decls=False`: no `for` declares its counter.
+Only a definition `spliceable(unit)` holds is replaced: one spelled in the file in UTF-8,
+its begin, end and name outside macros, holding no preprocessor directive but `#line`,
+naming nothing the file defines a macro of, not retyped, overlapping no other definition,
+and called nowhere with another number of arguments. The file's other bytes come back as
+written, those that are not UTF-8 held with the `BYTES` error handler, which writers of the
+text use too.
+`reduce_function` leaves a function as written when a local hides another meaning of its
+name (a global it also reads, an outer local or a parameter), or when it holds a construct
+`c_ast` has no node for that a macro spells.
 
 ```
 wayward-eagle reduce FILE.c [-o OUT.c] [-I DIR] [--status-type T] [--no-carries] [--no-recut]

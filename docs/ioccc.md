@@ -11,6 +11,23 @@ taken, reduced (`reduce_unit`, parsed with the entry's `-D`, `-U`, `-std`, `-inc
 and its own source), twice each; inputs on which the original's runs agree are compared
 with the reduced program's.
 
+What a probe compares is what the C defines:
+
+- Every build runs as `./a.out` in a fresh copy of the original entry, at the same path, so
+  its `argv[0]` and the files it reads are the original's.
+- Builds use `SOURCE_DATE_EPOCH=0` and `LC_ALL=C`; runs see the clock fixed by `faketime`.
+- The original is built a second time without optimisation under the address and
+  undefined-behaviour sanitizers. A field of a probe (exit status, standard output,
+  standard error) that the two builds of the original disagree on is not compared.
+- The exit status is not compared when gcc's `-Wreturn-type` says `main` can run off its
+  end.
+- A probe the reduced build does not settle on in time is run again with `SLOW` times as
+  long.
+
+`tools/ioccc_triage.py SCOREDIR ENTRY...` reduces each function of a scored entry alone,
+rebuilds it and judges it the same way, printing `entry`, `function` and the verdict (a
+build error, `differs`, or a reduce failure) of each function that fails.
+
 ```sh
 python3 tools/ioccc_score.py --fetch
 docker build -f docker/csmith.Dockerfile -t wayward-eagle-csmith .
