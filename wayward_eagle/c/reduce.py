@@ -19,10 +19,11 @@ from .derive import derivable, derived
 from .naming import named
 from .recut import recut as cut_again
 from .lockstep import lockstepped
-from .extract import STATUS, At, Piece, _kinds, ending, extracted
+from .extract import STATUS, At, Piece, _extraction, _kinds, ending, extracted
 from .finish import finished
 from .fold import folded
 from .listflow import Graph, unpassed
+from .outline import outlined
 from .refine import INT8, Rotation, refined
 from .shifts import definition, helpers, is_helper
 from .stmt import (
@@ -38,6 +39,7 @@ from .stmt import (
     ends_in_jump,
     first_of,
     fresh,
+    gotos,
     iff,
     is_goto,
     is_site,
@@ -122,12 +124,55 @@ def tails(items, local, make, stops=None):
         items = before
 
 
+def _cut(body, fn):
+    """Whether :func:`reduced` cuts ``body`` of :class:`Function` ``fn`` into sections."""
+    return fn.void and not volatiles.passes(set(fn.params) & names_in(body))
+
+
+def _cuts(body, fn):
+    """The labels :func:`reduced` cuts ``body`` of :class:`Function` ``fn`` into sections at."""
+    return (
+        {lab for lab, _ in sections(body, fn.local, fn.noreturn)} - {None}
+        if _cut(body, fn)
+        else set()
+    )
+
+
+def weight(pieces):
+    """``(gotos, cognitive complexity)`` of ``pieces``, summed."""
+    return (
+        sum(sum(gotos(p.items).values()) for p in pieces),
+        sum(cost(p.items) for p in pieces),
+    )
+
+
+def joins_outlined(body, name, fn):
+    """``(body, fn, reduced)`` of function ``name`` with its joins outlined
+    (:func:`~.outline.outlined`), the pieces of each outlined join extracted in turn, where
+    that leaves its pieces (:func:`reduced`) neither more gotos nor more cognitive complexity
+    and fewer of one; else of ``body`` and ``fn`` as they are."""
+    plain = reduced(body, name, fn)
+    new, joins = outlined(body, name, fn, _extraction, frozenset(_cuts(body, fn)))
+    if not joins:
+        return body, fn, plain
+    fn2 = fn._replace(taken=fn.taken | {p.name for p in joins})
+    pieces, secs, temps = reduced(new, name, fn2)
+    for p in joins:
+        got, more = extracted(
+            p.name, p.args, p.items, fn2._replace(local=fn2.local | set(fn2.params))
+        )
+        pieces, temps = [*pieces, *got], temps | more
+    was, now = weight(plain[0]), weight(pieces)
+    if now == was or any(n > w for n, w in zip(now, was)):
+        return body, fn, plain
+    return new, fn2, (pieces, secs, temps)
+
+
 def reduced(body, name, fn):
     """``([Piece], [section name], status variables)`` of the statements ``body`` of C
     function ``name`` (:class:`Function` ``fn``): a function returning nothing cut into
     sections (:func:`sections`, ``NAME_K``, called in turn), then each section's pieces."""
-    cut = fn.void and not volatiles.passes(set(fn.params) & names_in(body))
-    parts = sections(body, fn.local, fn.noreturn) if cut else [(None, body)]
+    parts = sections(body, fn.local, fn.noreturn) if _cut(body, fn) else [(None, body)]
     pieces, temps, names = [], set(), []
     for k, (lab, items) in enumerate(parts, 1):
         sec = name if len(parts) == 1 else fresh(f"{name}_{k}", fn.taken)
@@ -520,8 +565,8 @@ def _reduce(fd, taken, context):
         rot = Rotation(types, stops, widen=True, keep=frozenset(names), shown=frozenset(shown))
         body = lockstepped(rot(refined(body, set(types))), types, stops, set(names), shown)
         fn = Function(names, set(types) - set(names), _returns_void(fd), stops, taken)
+        body, fn, (pieces, secs, temps) = joins_outlined(body, name, fn)
         defs = derivable(body, names)
-        pieces, secs, temps = reduced(body, name, fn)
         passed = {a for p in pieces if p.name != name for a in p.args if types[a] is INT8}
         if not passed:
             break
