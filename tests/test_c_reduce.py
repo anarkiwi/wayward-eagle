@@ -3,7 +3,7 @@
 from pycparser import c_ast
 
 from conftest import LOCAL, behaves, deep, own
-from wayward_eagle.c import listflow as flow, front, printer as render, stmt
+from wayward_eagle.c import listflow as flow, front, outline, printer as render, stmt
 from wayward_eagle.c import query as q
 from wayward_eagle.c import extract as ex
 from wayward_eagle.c import reduce as r
@@ -551,3 +551,55 @@ def test_a_long_function_is_cut_by_blocks_that_save_complexity(cc):
     assert len(got) == 4 and all(stmt.size(p.items) == 3 for p in got[1:])
     flat = cc.items("w(1); " * (ex.SIZE + 5))
     assert len(r.extracted("f", [], flat, r.Function([], set(), True))[0]) == 1
+
+
+def test_a_tail_a_goto_skips_on_two_paths_is_called_and_the_label_goes(cc, tmp_path):
+    """Code between a statement holding every goto to a label and the label, which would go
+    on two paths, becomes a function returning nothing called on each path falling to the
+    label; the label goes and what follows it stays in the function. A tail with a label,
+    one goto outside the statement, or a label the function is cut into sections at keeps
+    the label."""
+    src = (
+        "v2 = k; if (p) { w(1); } else { if (q) goto L1; w(2); }"
+        " for (v1 = 0; v1 < 2; v1++) { w(k + v1); } L1:; w(v2);"
+    )
+    fn = r.Function([], set(LOCAL), True)
+    got, pieces = outline.outlined(cc.items(src), "f", fn, extract)
+    assert [p.name for p in pieces] == ["f_x1"] and not stmt.labels(got)
+    assert cc.same(pieces[0].items, "for (v1 = 0; v1 < 2; v1++) { w(k + v1); }")
+    cut = cc.items(src)
+    assert outline.outlined(cut, "f", fn, extract, frozenset({"L1"})) == (cut, [])
+    for kept in (
+        "if (q) goto L1; w(2); L2:; x(); L1:; w(4);",
+        "if (q) goto L1; w(2); if (p) goto L1; x(); L1:; w(4);",
+    ):
+        items = cc.items(kept)
+        assert outline.outlined(items, "f", fn, extract) == (items, []), kept
+    text = behaves(tmp_path, "void f(void) { int v1, v2; " + src + " }")
+    assert "goto" not in text and "f_x1(" in text
+
+
+def test_outlined_joins_stay_only_where_the_pieces_have_less_of_gotos_or_complexity(cc):
+    """A function's joins are outlined where its pieces then hold fewer gotos or less
+    cognitive complexity and more of neither; where the tails alone already leave pieces as
+    simple, or simpler, the function is cut as it is."""
+    fn = r.Function([], set(LOCAL), True)
+    for src, kept in (
+        ("if (p) { if (q) goto L1; w(2); } w(k + 1); L1:; w(4);", False),
+        ("if (p) { if (q) goto L1; w(2); } else { w(6); } w(k + 1); L1:; w(4);", False),
+        (
+            "if (p) { if (q) goto L2; w(2); } else { if (k) goto L1; w(6); }"
+            " w(k + 1); L1:; w(4); L2:; w(5);",
+            True,
+        ),
+    ):
+        items = cc.items(src)
+        plain = r.reduced(items, "f", fn)[0]
+        body, _, (pieces, _, _) = r.joins_outlined(items, "f", fn)
+        names = [p.name for p in pieces]
+        assert ("f_x1" in names) == kept, src
+        if kept:
+            assert not stmt.labels(body) & {"L1"}, src
+            assert r.weight(pieces) < r.weight(plain), src
+        else:
+            assert body is items and names == [p.name for p in plain], src

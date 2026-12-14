@@ -4,10 +4,10 @@
 
 import argparse
 import pathlib
-import pickle
 import sys
 import time
 
+import dill
 from pycparser import c_generator
 from tqdm import tqdm
 
@@ -18,7 +18,7 @@ def replay(path, repeat=1):
     """``(best seconds, C)`` of the pickled call at ``path`` run ``repeat`` times."""
     best, text = None, None
     for _ in range(repeat):
-        _, args, kwargs = pickle.loads(path.read_bytes())
+        _, args, kwargs = dill.loads(path.read_bytes())
         t = time.perf_counter()
         got = reduce_function(*args, **kwargs)
         took = time.perf_counter() - t

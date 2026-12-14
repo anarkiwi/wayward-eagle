@@ -1,12 +1,13 @@
 """Write a ``sitecustomize.py`` to DIR that, with ``REDUCE_CAPTURE`` set, pickles each
-``reduce_function`` call's arguments there (:mod:`tools.reduce_bench` replays them):
-``reduce_hook.py DIR``."""
+``reduce_function`` call's arguments there with dill, local functions by value
+(:mod:`tools.reduce_bench` replays them): ``reduce_hook.py DIR``."""
 
 import pathlib
 import sys
 
 HOOK = """
-import itertools, os, pickle, sys
+import itertools, os, sys
+import dill as pickle
 import wayward_eagle.c as _c
 import wayward_eagle.c.reduce as _r
 
