@@ -42,8 +42,8 @@ from .stmt import (
 
 #: The cognitive complexity above which nested blocks are extracted (SonarQube's default).
 THRESHOLD = 25
-#: The statements above which a function is cut though under :data:`THRESHOLD`: about one
-#: printed page, rule 4 of Holzmann's "Power of Ten" (one statement per line).
+#: The statements above which a function has each block that saves complexity cut though
+#: under :data:`THRESHOLD`: about one printed page, rule 4 of Holzmann's "Power of Ten".
 SIZE = 60
 #: What a function returning an exit code returns (:class:`Piece`).
 STATUS = "status"
@@ -275,11 +275,13 @@ def _best(name, items, fn):
 
 def extracted(name, args, items, fn, ret=None):  # pylint: disable=too-many-locals
     """``([Piece], status variables)`` of function ``name`` (parameters ``args``, returning
-    ``ret``) and the functions extracted from it: while above :data:`THRESHOLD` or
-    :data:`SIZE`, the block :func:`_best` picks becomes ``NAME_xK`` and its call; each in turn."""
+    ``ret``) and the functions extracted from it: while above :data:`THRESHOLD`, and for one
+    longer than :data:`SIZE` while one saves any, the block :func:`_best` picks becomes
+    ``NAME_xK`` and its call; each in turn."""
     out, temps, k = [], set(), 0
     fn = fn._replace(void=ret is None, params=args, status=ret == STATUS)
-    while cost(items) > THRESHOLD or size(items) > SIZE:
+    long = size(items) > SIZE
+    while long or cost(items) > THRESHOLD:
         k = next(j for j in count(k + 1) if f"{name}_x{j}" not in fn.taken)
         best = _best(f"{name}_x{k}", items, fn)
         if best is None:
