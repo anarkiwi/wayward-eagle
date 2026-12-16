@@ -544,8 +544,8 @@ def test_a_loop_body_cut_with_exit_codes_is_cut_again(tmp_path):
 
 
 def test_a_long_function_is_cut_by_blocks_that_save_complexity(cc):
-    """Under the threshold, a function longer than ``SIZE`` statements has blocks that save
-    complexity extracted while it is; one with none to extract stays whole."""
+    """Under the threshold, a function longer than ``SIZE`` statements has each block that
+    saves complexity extracted; one with none to extract stays whole."""
     block = "if (p) { if (q) { x(); y(); } }"
     items = cc.items("w(1); " * ex.SIZE + block * 3)
     assert stmt.cost(items) <= ex.THRESHOLD and stmt.size(items) > ex.SIZE
@@ -553,6 +553,23 @@ def test_a_long_function_is_cut_by_blocks_that_save_complexity(cc):
     assert len(got) == 4 and all(stmt.size(p.items) == 3 for p in got[1:])
     flat = cc.items("w(1); " * (ex.SIZE + 5))
     assert len(r.extracted("f", [], flat, r.Function([], set(), True))[0]) == 1
+
+
+def test_statements_outside_a_long_functions_blocks_keep_them_extracted(cc):
+    """Which blocks of a function longer than ``SIZE`` statements are extracted does not hang
+    on the statements outside them: with one fewer before them, every block that saves
+    complexity is still extracted, and no piece is longer nor the pieces costlier."""
+    blocks = "if (p) { if (q) { x(); } } if (p) { if (q) { " + "y(); " * 12 + "} }"
+    fn = r.Function([], set(), True)
+    cut = {
+        n: r.extracted("f", [], cc.items("w(1); " * n + blocks), fn)[0]
+        for n in (ex.SIZE - 16, ex.SIZE - 15)
+    }
+    assert all(stmt.size(cc.items("w(1); " * n + blocks)) > ex.SIZE for n in cut)
+    shorter, longer = cut[ex.SIZE - 16], cut[ex.SIZE - 15]
+    assert [p.name for p in shorter] == [p.name for p in longer] == ["f", "f_x1", "f_x2"]
+    assert max(stmt.size(p.items) for p in shorter) <= max(stmt.size(p.items) for p in longer)
+    assert sum(stmt.cost(p.items) for p in shorter) <= sum(stmt.cost(p.items) for p in longer)
 
 
 def test_a_tail_a_goto_skips_on_two_paths_is_called_and_the_label_goes(cc, tmp_path):

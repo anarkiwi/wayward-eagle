@@ -4,7 +4,7 @@
 # (IMAGE): each tune built from clean and checked (make check), its PRG bytes, tools/liftcheck.py
 # (gotos, cognitive complexity, orbit, overruns), then make readability and make prg against
 # AGAINST (default origin/main). Logs, JSON and the readability C go to OUT (tools/gi_table.py
-# tabulates runs):
+# tabulates runs, tools/gi_keys.py compares their ratchet keys):
 # gi_measure.sh GI_DIR OUT [TUNE...]
 set -e
 GI=$(realpath "$1"); OUT=$(realpath -m "$2"); shift 2
