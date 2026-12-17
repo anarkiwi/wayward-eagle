@@ -42,6 +42,12 @@ def is_fallthrough(st):
     )
 
 
+def fallthrough():
+    """``__attribute__((fallthrough));``"""
+    attr = c_ast.AttributeSpecifier([c_ast.Attribute("fallthrough", None, None)])
+    return c_ast.AttributedStatement([attr], c_ast.EmptyStatement())
+
+
 def is_jump(st):
     """Whether ``st`` leaves the statement list it is in: a ``goto``, ``break``,
     ``continue``, ``return`` or a fall into the next case."""

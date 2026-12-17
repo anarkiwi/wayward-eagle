@@ -223,7 +223,10 @@ reachability):
   A test holding at all of those values or at none stays;
 - *`switch` arms merged* (`wayward_eagle.c.cases`): adjacent arms of a `switch` whose bodies
   are the same tree and end in a jump, with no fall into the next case in them, are one arm
-  holding all their labels in order (`case 3: case 4: { break; }`);
+  holding all their labels in order (`case 3: case 4: { break; }`); an arm whose last
+  statements are the whole body of the next arm (more than its jump, holding no label), after
+  statements that fall off their end, keeps those statements and falls into the next arm
+  (`case 1: { w(1); __attribute__((fallthrough)); } case 3: { w(q); break; }`);
 - *carry chains as sums* (`wayward_eagle.c.carry`, unless `carries=False`), in each piece after
   it is finished, then temporaries folded again; each over locals typed `uint8_t` that one
   piece alone mentions and none takes, none volatile, and kept only where it lowers the piece's cognitive
