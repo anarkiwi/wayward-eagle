@@ -40,6 +40,7 @@ from .stmt import (
     children,
     cost,
     ends_in_jump,
+    fallthrough,
     first_of,
     fresh,
     gotos,
@@ -350,12 +351,6 @@ def _switch(st, types):
         if not ends_in_jump(items):
             items.append(fallthrough())
     return out
-
-
-def fallthrough():
-    """``__attribute__((fallthrough));``"""
-    attr = c_ast.AttributeSpecifier([c_ast.Attribute("fallthrough", None, None)])
-    return c_ast.AttributedStatement([attr], c_ast.EmptyStatement())
 
 
 def _hoist(d, types):
