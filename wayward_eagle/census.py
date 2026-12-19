@@ -69,8 +69,6 @@ UNMOVED = (c_ast.Decl, c_ast.DeclList, c_ast.Label, c_ast.EmptyStatement)
 LOCALS = ("VarDecl", "ParmVarDecl")
 COMPARE = frozenset(("==", "!=", "<", "<=", ">", ">="))
 ARITH = frozenset("+-~")
-#: The targets whose data models a cast must be a no-op on to be subsumed.
-TARGETS = (c.HOST, c.NARROW)
 real = functools.lru_cache(maxsize=None)(os.path.realpath)
 
 CensusError = c.CError
@@ -101,8 +99,7 @@ def executable():
     return pathlib.Path(clang_tidy.get_executable("clang-tidy"))
 
 
-#: Functions whose one call is a condition's only effect without making it a site: reads of
-#: a device register, which a polling loop tests as it reads.
+#: Functions (device register reads) whose one call in a condition is no ``effect-in-condition``.
 READERS = ("io_read",)
 
 
@@ -462,7 +459,7 @@ class Unit:  # pylint: disable=too-many-instance-attributes
                 return
             arms, sink = got
             conds = [n.cond]
-        if not all(arms):
+        if not all(arms) or any(isinstance(s, Chain) for arm in arms for s in arm):
             return
         keys = [[q.key(s, self.c) for s in arm] for arm in arms]
         if all(k == keys[0] for k in keys):
@@ -694,12 +691,6 @@ class Unit:  # pylint: disable=too-many-instance-attributes
                 scores[name] = score
                 sites.append(Site(COGNITIVE, name, self.c.sema[f].loc.line, str(score)))
         return sites, scores
-
-    def tidy(self, args=()):
-        """Sites of clang-tidy's checks and of cognitive complexity, and each function's
-        cognitive complexity."""
-        sites, scores = self.complexity()
-        return self.tidied(Tidy(self.path, args)) + sites, scores
 
 
 # subsumed-cast.

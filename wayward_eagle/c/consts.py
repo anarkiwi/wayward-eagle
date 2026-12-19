@@ -44,13 +44,14 @@ class _Pieces:  # pylint: disable=too-few-public-methods
     def _step(self):
         """Whether one piece parameter went."""
         pieces = self._pieces()
-        sites = _sites(self.funcs, pieces)
+        sites = _sites(self.funcs, pieces) if pieces else {}
         for name, f in pieces.items():
             calls = sites.get(name, [])
             if not calls or any(c is None for c in calls):
                 continue
+            changed = q.writes(f.body) | q.addressed(f.body)
             for k, p in enumerate(parameters(f)):
-                if p.name in q.writes(f.body) or p.name in q.addressed(f.body):
+                if p.name in changed:
                     continue
                 values = {c[k] for c in calls}
                 if None in values:
@@ -87,11 +88,6 @@ class _Pieces:  # pylint: disable=too-few-public-methods
         self.funcs = best
         self.taken |= {g.decl.name for g in best}
         return True
-
-    def _fresh(self, base):
-        got = fresh(base, self.taken)
-        self.taken.add(got)
-        return got
 
 
 def _better(new, old):
@@ -154,12 +150,9 @@ class _Known:
             self.types[d.name] = d.type
             if d.init is not None and stored.get(d.name, 0) == 1:
                 self.inits[d.name] = d.init
-        self.stable = {
-            v
-            for v in self.types
-            if (v in self.inits or stored.get(v, 0) == 0) and v not in q.addressed(f.body)
-        }
-        self.stable -= {p.name for p in parameters(f) if p.name in q.writes(f.body)}
+        self.stable = {v for v in self.types if v in self.inits or stored.get(v, 0) == 0}
+        self.stable -= q.addressed(f.body)
+        self.stable -= {p.name for p in parameters(f)} & q.writes(f.body)
         self._callees = set()
 
     def called(self, n):

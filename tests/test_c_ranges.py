@@ -94,11 +94,10 @@ def narrows(cc, src, want, types=None):
     ],
 )
 def test_arms_narrow(cc, src, want):
-    """A test in the ``else`` narrows to the values failing the outer test; the statements
-    after an ``if`` whose arm leaves, with no ``else``, are its other arm; a test inside a
-    loop and an ``if`` of another variable narrows, the loop storing nothing to the byte; of
-    the comparisons agreeing, the one with a literal of the test wins; one agreeing at every
-    value of the byte beats one agreeing only where the outer test lets it in."""
+    """A test in the ``else`` narrows to the values failing the outer test, as do the
+    statements after an ``if`` whose arm leaves and a test under a loop and another ``if``;
+    of the comparisons agreeing, one with a literal of the test wins, and one agreeing at
+    every value of the byte beats one agreeing only where the outer test lets it in."""
     assert narrows(cc, src, want)
 
 
@@ -134,11 +133,9 @@ def _outer(inner):
 )
 def test_tests_that_stay(cc, src, types):
     """No change for a test no comparison matches, one already as small, one holding for all
-    or none of the values (left for dead branches to drop), a byte stored or a label reached
-    first, a different byte, a test that calls, one the data models disagree on (``v1 - 1u``
-    wraps to a 16-bit or a 32-bit ``unsigned``); under an addressed byte, an outer test
-    reading another variable, calling or undefined in a data model; nor for a variable that
-    is no byte, is ``volatile`` or is of no known type."""
+    or none of the values, a byte stored or a label reached first, another byte, a test that
+    calls or the data models disagree on; nor under an addressed byte or an outer test that
+    reads another variable, calls or is undefined; nor for a variable that is no plain byte."""
     assert narrows(cc, src, src, types)
 
 

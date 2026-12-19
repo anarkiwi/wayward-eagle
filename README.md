@@ -28,6 +28,8 @@ print(c.render(c.prototypes(pieces) + pieces))  # the static pieces first, fd's 
   in Docker and checks each still prints the same checksum.
 - [IOCCC score](docs/ioccc.md): `tools/ioccc_score.py` reduces the IOCCC winners, fetched into
   a gitignored cache, and compares their builds, runs and census before and after.
+- [Tools](docs/tools.md): the scripts under `tools/`; [Performance](docs/perf.md):
+  `tools/perf.py` times and profiles `reduce` and `census`, and the measurements taken.
 
 Install: `pip install wayward-eagle`. Development: `pip install -e .[dev]`, then
 `pytest -n auto --cov=wayward_eagle` (CI adds `--pysayme --pysayme-behaviour`: no code duplicating its own or its dependencies').

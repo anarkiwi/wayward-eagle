@@ -54,9 +54,8 @@ def merged(st):
 def fall(items, after):
     """Arm body ``items`` falling into the next arm's body ``after`` where it ends in the
     whole of ``after`` (:func:`mergeable`, holding no label, more than a jump) after other
-    statements that fall off their end: those statements then
-    ``__attribute__((fallthrough));``, so ``after`` runs once as each did; else ``items``
-    itself."""
+    statements that fall off their end: those then ``__attribute__((fallthrough));``, so
+    ``after`` runs once as each did; else ``items`` itself."""
     n, m = len(items), len(after)
     if not mergeable(after) or m < 2 or n <= m or labels(after) or ends_in_jump(items[: n - m]):
         return items

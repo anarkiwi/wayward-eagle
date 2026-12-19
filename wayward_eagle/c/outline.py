@@ -49,12 +49,10 @@ def _joined(items, i, at, made):
 
 
 def outlined(items, name, fn, extract, keep=frozenset()):
-    """``(items, [Piece])``: each top-level label of ``items`` with a tail (:func:`_tail`)
-    has the tail made a function returning nothing (``NAME_xK``, by ``extract``, as
-    :func:`~.extract._extraction` makes one, over ``fn`` with its parameters as locals) and
-    its call sunk in the tail's place, the label gone, where that keeps the cognitive
-    complexity or lowers it; no code is copied. A label of ``keep`` (one the function is
-    cut into sections at) stays."""
+    """``(items, [Piece])``: each top-level label of ``items`` with a tail (:func:`_tail`) has
+    the tail made a function returning nothing (``NAME_xK``, by ``extract``, as
+    :func:`~.extract._extraction` makes one over ``fn``) and its call sunk in the tail's place,
+    the label gone, where the cost does not rise; a label of ``keep`` stays."""
     out, k, at = [], 0, 0
     taken, whole = set(fn.taken), fn._replace(local=fn.local | set(fn.params))
     while at < len(items):

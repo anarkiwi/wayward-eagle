@@ -4,6 +4,8 @@ copies. Sets of variables are bit masks over :attr:`Graph.bits`."""
 
 from __future__ import annotations
 
+import weakref
+
 from pycparser import c_ast
 
 from . import query as q
@@ -112,6 +114,23 @@ def reached(edges, starts, avoid=()):
     return seen
 
 
+_FACTS = weakref.WeakKeyDictionary()
+
+
+def _facts(e):
+    """``(reads, exposed, killed, writes)`` of expression ``e`` (:func:`exposed`,
+    :func:`killed`), memoized: nodes are never changed once built."""
+    got = _FACTS.get(e)
+    if got is None:
+        got = _FACTS[e] = (
+            frozenset(q.reads(e)),
+            frozenset(exposed(e)),
+            frozenset(killed(e)),
+            frozenset(q.writes(e)),
+        )
+    return got
+
+
 class Graph:  # pylint: disable=too-many-instance-attributes
     """The control flow graph of statement list ``items``: a node per expression evaluated
     (``expr``), ``succ`` its successors (none after a call ``stops`` holds), node 0 the exit.
@@ -145,11 +164,9 @@ class Graph:  # pylint: disable=too-many-instance-attributes
     def _node(self, e, succ=()):
         self.succ.append(list(succ))
         self.expr.append(e)
-        none = e is None
-        self.use.append(0 if none else self.mask(q.reads(e)))
-        self.gen.append(0 if none else self.mask(exposed(e)))
-        self.kill.append(0 if none else self.mask(killed(e)))
-        self.store.append(0 if none else self.mask(q.writes(e)))
+        facts = (frozenset(),) * 4 if e is None else _facts(e)
+        for masks, names in zip((self.use, self.gen, self.kill, self.store), facts):
+            masks.append(self.mask(names))
         return len(self.succ) - 1
 
     def _list(self, items, nxt, brk, cont, fall):  # pylint: disable=too-many-arguments

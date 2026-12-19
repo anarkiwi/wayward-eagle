@@ -32,8 +32,7 @@ def joined(cc, body):
             "if (v4 == 0 || v4 != 0x3F) { if (v4 == 0 || v4 >= 0x3F) { v4 = R[0x4C]; }"
             " w(v4); } y();",
         ),
-        # A loop left by gotos and one break to a tail ending in a jump: the tail at the
-        # break, each goto a break, the goto after the loop joined.
+        # A loop left by gotos and one break: the tail at the break, each goto a break.
         (
             "if (v1) { for (;;) { x(); if (v2) { v4 = 0; goto L5; } if (R[0]) break;"
             " if (R[1]) goto L5; y(); } w(v4); return; } else { v4 = 1; } L5:; w(v4);",
@@ -147,12 +146,10 @@ def test_loops_left_by_break_alone_behave(tmp_path, src):
 
 
 def test_a_goto_past_a_copy_that_holds_takes_the_copy(cc, tmp_path):
-    """A label right after ``x = y`` takes its gotos before the copy where ``x == y``
-    already holds at each (a copy of one type to the other on every path, neither stored
-    since, and for a global no call or store through memory between), so the goto goes;
-    a call, a store to either (through memory too, for a local whose address is taken), a
-    ``volatile`` global, a copy of another type, or one goto where it does not hold, keeps
-    the label where it is."""
+    """A label right after ``x = y`` takes its gotos before the copy where ``x == y`` holds at
+    each (copied on every path, neither stored since, and for a global no call or store
+    through memory between), so the goto goes; a call, a store to either, a ``volatile``
+    global, a copy of another type, or one goto where it does not hold, keeps the label."""
     src = (
         "void f(void) { int v1 = 0; if (p) { v1 = q + 1; k = v1; if (q) goto L1; w(1); }"
         " v1 = k; L1:; w(v1); }"

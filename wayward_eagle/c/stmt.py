@@ -163,8 +163,22 @@ def _tree(st):
     return got
 
 
+def _counts(st):
+    """How many statements of ``st``, itself and its nested ones, mention each variable
+    outside their nested statement lists, memoized."""
+    got = _COUNTS.get(st)
+    if got is None:
+        got = Counter(own(st))
+        for sub in children(st):
+            for x in sub:
+                got.update(_counts(x))
+        _COUNTS[st] = got
+    return got
+
+
 _FACTS = weakref.WeakKeyDictionary()
 _TREE = weakref.WeakKeyDictionary()
+_COUNTS = weakref.WeakKeyDictionary()
 
 
 def own(st):
@@ -205,6 +219,16 @@ def names_in(items):
     for st in items:
         r, w = _tree(st)
         out |= r | w
+    return out
+
+
+def mentions(items):
+    """How many statements of ``items``, nested ones included, mention each variable (a
+    ``Counter``): less those of a list nested once in them, the variables of
+    :func:`names_in` of ``items`` without that list (:func:`apart`)."""
+    out = Counter()
+    for st in items:
+        out.update(_counts(st))
     return out
 
 

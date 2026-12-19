@@ -8,8 +8,7 @@ from collections import Counter
 from .c.flow import REASONS
 from .census import CLASSES, COGNITIVE, READERS, census_all
 
-#: The per-file measures ``combine`` may weight beside classes: the most lines and statements
-#: of a function, the definitions of automatic variables and those of each reason.
+#: The per-file measures ``combine`` may weight beside classes (docs/census.md, *Ratchet*).
 MEASURES = ("lines", "statements", "locals", *(f"locals:{r}" for r in REASONS))
 
 
@@ -23,17 +22,9 @@ def _measures(rep):
 
 
 def adapter(options):  # pylint: disable=too-many-locals
-    """virtuous-cycles adapter ``wayward-census``: site counts per key (docs/census.md).
-
-    Options ``files`` (globs), ``include`` (directories), ``key`` (template over ``stem``,
-    ``path``, ``class`` and ``function``), ``total`` (a file's complexity key), ``locals``
-    (a file's number of local variables key), ``reasons`` (template also over ``reason``:
-    a file's definitions of local variables of each of :data:`REASONS`), ``lines`` and
-    ``statements`` (the most lines and statements of a function of the file keys); empty
-    for none; ``combine`` (each name's weights of classes and :data:`MEASURES`: one key,
-    ``class`` the name, of the weighted sum of their sites and per-file values, in place of
-    theirs); ``readers`` (functions whose one call is no ``effect-in-condition``, default
-    :data:`~wayward_eagle.census.READERS`)."""
+    """virtuous-cycles adapter ``wayward-census``: site counts per key, its options
+    (``files``, ``include``, ``key``, ``total``, ``locals``, ``reasons``, ``lines``,
+    ``statements``, ``combine``, ``readers``) as docs/census.md gives them."""
     files = sorted({p for g in options["files"] for p in glob.glob(g, recursive=True)})
     if not files:
         raise ValueError(f"no files match {options['files']}")

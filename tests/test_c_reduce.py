@@ -157,9 +157,8 @@ def test_a_block_setting_a_variable_used_after_returns_it(cc):
     assert "v1 = f_x1(v1);" in cc.text(got[0].items)
     every = cc.items("if (p) { v1 = q; x(); } w(v1);")
     chunk = stmt.children(every[0])[0]
-    site, piece, _ = ex._extraction(  # pylint: disable=protected-access
-        "f_x1", chunk, stmt.swap(every, chunk, []), fn, frozenset(), flow.Graph(every)
-    )
+    rest = ex.Rest.of(stmt.swap(every, chunk, []))._replace(graph=flow.Graph(every))
+    site, piece, _ = ex._extraction("f_x1", chunk, rest, fn)  # pylint: disable=protected-access
     assert cc.text(site) == "{ v1 = f_x1(); }" and piece.args == []
     both = cc.items("if (p) { " + deep(6, "v1 = p; return;") + " } w(v1);")
     fall = cc.items(
@@ -408,10 +407,9 @@ def walk_all(n):
 
 def test_a_status_piece_calls_its_join(cc, tmp_path):
     """A block leaving early by a return, its site in an ``if`` arm, calls what follows the
-    site instead of returning whether to go on: it returns nothing, its site is the call and
-    a return, and the join's live variable is a parameter; the reduced C does what the
-    original does. One in a loop, or whose join holds code its caller keeps for another
-    path, stays a status."""
+    site: it returns nothing, its site is the call and a return, and the join's live variable
+    is a parameter; the reduced C does what the original does. One in a loop, or whose join
+    holds code its caller keeps for another path, stays a status."""
     fn = r.Function([], LOCAL, True)
     body = "v1 = p; if (q) { if (p) { " + deep(6, "x(); return;") + " } } w(v1);"
     pieces, _ = r.extracted("f", [], cc.items(body), fn)
@@ -574,10 +572,9 @@ def test_statements_outside_a_long_functions_blocks_keep_them_extracted(cc):
 
 def test_a_tail_a_goto_skips_on_two_paths_is_called_and_the_label_goes(cc, tmp_path):
     """Code between a statement holding every goto to a label and the label, which would go
-    on two paths, becomes a function returning nothing called on each path falling to the
-    label; the label goes and what follows it stays in the function. A tail with a label,
-    one goto outside the statement, or a label the function is cut into sections at keeps
-    the label."""
+    on two paths, becomes a function called on each path falling to the label; the label
+    goes and what follows it stays. A tail with a label, one goto outside the statement, or
+    a label the function is cut into sections at keeps the label."""
     src = (
         "v2 = k; if (p) { w(1); } else { if (q) goto L1; w(2); }"
         " for (v1 = 0; v1 < 2; v1++) { w(k + v1); } L1:; w(v2);"
@@ -670,11 +667,10 @@ def test_a_unit_before_c99_declares_no_loop_counter_in_its_for(tmp_path):
 
 
 def test_only_a_definition_spelled_in_the_file_and_called_as_declared_is_replaced(tmp_path):
-    """A definition whose text a macro spells, or an old-style one some call passes another
-    number of arguments or whose parameter its type promotes, one holding a directive or
-    naming what a macro is defined for, stays as written: its text is not the definition's
-    alone, with a prototype it would not take the call as it does, and printed it would lose
-    the directive or expand the name. Another, old-style or holding ``#line``, is reduced."""
+    """A definition a macro spells, an old-style one called with another number of arguments
+    or whose parameter its type promotes, one holding a directive or naming what a macro is
+    defined for, stays as written: printed, it would not mean what it did. Another,
+    old-style or holding ``#line``, is reduced."""
     arms = "if (p) { if (q) { x(); } else { y(); } } else { z(); }"
     src = (
         f"#define DEF(n) void n(void) {{ {arms} }}\nDEF(f)\n"

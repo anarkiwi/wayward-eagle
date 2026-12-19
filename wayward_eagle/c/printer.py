@@ -20,8 +20,7 @@ GROUPS = {
     "&&": "and",
     "||": "or",
 }
-#: ``(operand group, operator group)`` pairs printed without parentheses when the operand
-#: binds tighter: those ``-Wparentheses`` and readers take as read.
+#: ``(operand group, operator group)`` pairs ``-Wparentheses`` lets a tighter operand go bare in.
 BARE = frozenset(
     {("mul", "add")}
     | {(a, b) for a in ("mul", "add", "shift") for b in ("cmp", "and", "or")}
@@ -29,8 +28,7 @@ BARE = frozenset(
 )
 #: Operators whose left operand of the same operator needs no parentheses.
 ASSOCIATIVE = frozenset(("+", "*", "&", "|", "^", "&&", "||", "-", "/", "%", "<<", ">>"))
-#: Groups whose operators share a precedence and associate left to right, a left operand of
-#: one read as such by readers and compilers alike.
+#: Groups whose operators share a precedence and associate left to right.
 LEFT = frozenset(("mul", "add", "shift"))
 #: Operands a conditional operator's condition or middle operand parenthesizes.
 LOOSE = (c_ast.TernaryOp, c_ast.Assignment, c_ast.ExprList)
@@ -145,8 +143,26 @@ def format_c(source, style=STYLE):
     return run.stdout
 
 
+def _unformatted(nodes, macros, lines):
+    gen = Generator(macros, lines)
+    return "\n".join(gen.visit(n) + ("" if isinstance(n, c_ast.FuncDef) else ";") for n in nodes)
+
+
 def render(nodes, macros=None, lines=None, style=STYLE):
     """The formatted C text of the ``c_ast`` declarations ``nodes``."""
-    gen = Generator(macros, lines)
-    out = [gen.visit(n) + ("" if isinstance(n, c_ast.FuncDef) else ";") for n in nodes]
-    return format_c("\n".join(out), style)
+    return format_c(_unformatted(nodes, macros, lines), style)
+
+
+#: The line between the texts :func:`render_each` lays out in one run.
+SEAM = "\n/* wayward-eagle: seam */\n"
+
+
+def render_each(groups, macros=None, style=STYLE):
+    """:func:`render` of each list of declarations in ``groups``, laid out in one run of
+    clang-format (each in a run of its own where the texts do not come back apart)."""
+    texts = [_unformatted(nodes, macros, None) for nodes in groups]
+    ends = ["\n" if t.endswith("\n") else "" for t in texts]
+    out = format_c(SEAM.join(t.rstrip("\n") for t in texts), style).split(SEAM) if texts else []
+    if len(out) != len(texts):
+        return [format_c(t, style) for t in texts]
+    return [body + end for body, end in zip(out, ends)]

@@ -343,12 +343,10 @@ class Facts(NamedTuple):
 
 
 class Flow:  # pylint: disable=too-many-instance-attributes
-    """The dataflow of function ``fd`` of ``unit`` over its owned variables: automatic, neither
-    array nor volatile, never addressed by ``&`` or inline assembly. ``effect(call)``: whether
-    a call may write memory (default every call); ``copyable(symbol, rhs)``: whether
-    ``symbol = rhs`` copies ``rhs`` unchanged (default a variable of the same type);
-    ``calls(call)``: the locations a call may read and write, as :func:`footprint`'s
-    (default everything)."""
+    """The dataflow of function ``fd`` of ``unit`` over its owned variables (automatic, neither
+    array nor volatile, never addressed). ``effect(call)``: whether a call may write memory;
+    ``copyable(symbol, rhs)``: whether ``symbol = rhs`` copies ``rhs`` unchanged;
+    ``calls(call)``: the locations a call may read and write, as :func:`footprint`'s."""
 
     def __init__(self, unit, fd, effect=None, copyable=None, calls=None):
         self.unit, self.fd = unit, fd
@@ -473,7 +471,9 @@ class Flow:  # pylint: disable=too-many-instance-attributes
         else:
             return None
         sym = self.unit.symbol(lhs)
-        if rhs is None or isinstance(rhs, c_ast.InitList) or not self.copyable(sym, rhs):
+        if sym is None or rhs is None or isinstance(rhs, c_ast.InitList):
+            return None
+        if not self.copyable(sym, rhs):
             return None
         other = self.unit.symbol(rhs) if isinstance(rhs, c_ast.ID) else None
         if other is None or other.kind == "EnumConstantDecl":
@@ -600,10 +600,7 @@ class Flow:  # pylint: disable=too-many-instance-attributes
 
     def temporaries(self):
         """``[(def, reason)]`` of each assignment or initialisation of an owned variable, by
-        the first of :data:`REASONS` that holds (docs/census.md): no use reached;
-        every use the condition of an ``if`` a branch of which ends in a call never returning;
-        something between it and a use may change what its value reads; another
-        definition reaches a use too; more than one use; else one use."""
+        the first of :data:`REASONS` that holds (docs/census.md, *Locals by reason*)."""
         rd = self.reaching()
         users, merged = [[] for _ in self.defs], set()
         for x in self.cfg.order:

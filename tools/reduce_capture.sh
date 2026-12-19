@@ -1,7 +1,5 @@
 #!/bin/sh
-# Run CMD in docker image IMAGE (/scratch mounted, working directory DIR, default the current one)
-# with this checkout of wayward-eagle (WE=DIR another) installed, pickling each reduce_function
-# call's arguments to OUT/<pid>-<k>.pkl for tools/reduce_bench.py: reduce_capture.sh OUT CMD...
+# reduce_capture.sh OUT CMD...: run CMD in Docker, each reduce_function call pickled (docs/tools.md).
 set -e
 OUT=$(realpath -m "$1"); shift
 WE=${WE:-$(cd "$(dirname "$0")/.." && pwd)}

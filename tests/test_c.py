@@ -4,6 +4,7 @@ import pytest
 from pycparser import c_ast
 
 from wayward_eagle import c
+from wayward_eagle.c import printer, query
 from wayward_eagle.cli import main
 
 SRC = r"""#include <stdint.h>
@@ -163,6 +164,32 @@ def test_render_round_trips(unit, tmp_path):
     again = c.load(out)
     for a, b in zip(unit.functions, again.functions):
         assert c.key(a) == c.key(b)
+
+
+def test_render_each_is_render_of_each(unit):
+    """Lists of declarations laid out in one run read as each laid out alone, and still do
+    when one holds the line that parts them."""
+    groups = [[f.decl, f] for f in unit.functions]
+    alone = [c.render(g, unit.macros) for g in groups]
+    assert len(set(alone)) > 1 and printer.render_each(groups, unit.macros) == alone
+    assert printer.render_each([]) == []
+    held = [[c.Opaque("", "int a;" + printer.SEAM + "int b", [])], groups[1]]
+    assert printer.render_each(held, unit.macros) == [c.render(g, unit.macros) for g in held]
+
+
+def test_clone_shares_nothing(unit):
+    """A clone is the same tree in new nodes and lists; a type's qualifiers are a new list
+    each time, so changing what either gives changes nothing else."""
+    f = fn(unit, "f")
+    twin = query.clone(f)
+    assert c.key(twin) == c.key(f)
+    mine, theirs = list(c.walk(f)), list(c.walk(twin))
+    assert not {id(n) for n in mine} & {id(n) for n in theirs}
+    assert twin.decl.type.args.params is not f.decl.type.args.params
+    port = unit.info(next(n for n in c.walk(f) if getattr(n, "name", None) == "port")).type
+    unit.qualifiers(port).clear()
+    unit.tree(port).quals.clear()
+    assert "volatile" in unit.qualifiers(port) and "volatile" in unit.tree(port).quals
 
 
 def test_line_markers_and_errors(unit, tmp_path):

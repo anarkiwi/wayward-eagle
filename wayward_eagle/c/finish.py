@@ -20,22 +20,10 @@ from .undo import undone
 
 
 def finished(items, void, types, stops=None, typed=(None, None)):
-    """Statements ``items`` of a function (returning nothing when ``void``) refined
-    (:func:`~wayward_eagle.c.refine.refined`, rotated), copies propagated, single-use
-    temporaries folded (:func:`~wayward_eagle.c.fold.folded`; ``typed``: the type tree the
-    function returns and ``outer`` as it takes them), byte sign tests' shifts as ``asr8``
-    (:func:`~wayward_eagle.c.shifts.shifted`), stores folded into tail calls
-    (:func:`~wayward_eagle.c.argue.argued`), comma conditions split
-    (:func:`~wayward_eagle.c.split.split`), byte tests narrowed by the test enclosing them
-    (:func:`~wayward_eagle.c.ranges.ranged`), undone steps dropped
-    (:func:`~wayward_eagle.c.undo.undone`), ``switch`` arms of one body merged
-    (:func:`~wayward_eagle.c.cases.cased`), dead stores and unreached statements dropped,
-    trailing jumps trimmed, gotos retargeted past copies that already hold
-    (:func:`~wayward_eagle.c.retarget.retargeted`), forward gotos left sunk
-    (:func:`~wayward_eagle.c.sink.sunk`), copies, temporaries and dead stores again over the
-    paths those leave, a value stored in every arm returned from each
-    (:func:`~wayward_eagle.c.returns.returned`) and the ``else`` after a then arm that ends in a
-    jump or a ``stops`` call dropped."""
+    """Statements ``items`` of a function (returning nothing when ``void``) after the last
+    rewrites, in the order docs/rewrites.md gives them (*Finishing*); ``types`` the
+    variables' type trees, ``stops`` noreturn calls, ``typed`` the type tree the function
+    returns and ``outer`` as :func:`~wayward_eagle.c.fold.folded` takes them."""
     local = set(types)
     items = reachable(
         lockstepped(Rotation(types, stops)(refined(items, local)), types, stops), stops

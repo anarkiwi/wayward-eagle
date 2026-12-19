@@ -6,6 +6,7 @@ A name is volatile when its declared type :func:`involves` ``volatile``, or the 
 from __future__ import annotations
 
 import re
+import weakref
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -63,21 +64,32 @@ def kinds(ast):
         out |= more
 
 
+def _unit(unit):
+    """``(kinds, {function id: names})`` of ``unit``: its :func:`kinds`, and its variables
+    whose type clang spells with ``volatile`` or one of them, by the function each is local
+    to (None at file scope); memoized: a unit is never changed once loaded."""
+    got = _UNITS.get(unit)
+    if got is None:
+        known, names = kinds(unit.ast), {}
+        words = re.compile(r"\b(" + "|".join(["volatile", *map(re.escape, sorted(known))]) + r")\b")
+        for sym in unit.symbols.values():
+            if sym.kind in ("VarDecl", "ParmVarDecl") and sym.type is not None:
+                if words.search(f"{sym.type.canon} {sym.type.qual}"):
+                    names.setdefault(sym.function, set()).add(sym.name)
+        got = _UNITS[unit] = (known, names)
+    return got
+
+
+_UNITS = weakref.WeakKeyDictionary()
+
+
 def unit_names(unit, fd=None):
     """The names of ``unit``'s file-scope variables, and of function ``fd``'s, whose accesses
     may be volatile (clang's type spells ``volatile`` or one of :func:`kinds`), and those
     kinds."""
-    known = kinds(unit.ast)
+    known, names = _unit(unit)
     mine = None if fd is None else unit.info(fd.decl).ref
-    words = r"\b(" + "|".join(["volatile", *map(re.escape, sorted(known))]) + r")\b"
-    out = set()
-    for sym in unit.symbols.values():
-        if sym.kind not in ("VarDecl", "ParmVarDecl") or sym.function not in (None, mine):
-            continue
-        spelling = f"{sym.type.canon} {sym.type.qual}" if sym.type is not None else ""
-        if re.search(words, spelling):
-            out.add(sym.name)
-    return frozenset(out) | known
+    return frozenset(names.get(None, set()) | names.get(mine, set())) | known
 
 
 def declared(fd, outer=None, known=frozenset()):

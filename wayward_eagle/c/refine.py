@@ -391,11 +391,9 @@ def _repeats(out, lead, pairs):
 
 def refined(items, own, pairs=None):
     """``items`` with each nested list refined, statements common to every arm moved out
-    (:func:`common`; the statements following an ``if`` whose then arm ends in a jump taken
-    as its other arm, :func:`_jumped`) unless one moved before it repeats a pair of
-    statements of ``items`` (:func:`_repeats`), each loop sequenced where that costs less
-    (:func:`sequenced`), shaped (:func:`shaped`) and counted (:func:`counted`); ``own`` the
-    function's variables."""
+    (:func:`common`, :func:`_jumped`) unless one moved before it repeats a pair of statements
+    of ``items`` (:func:`_repeats`), each loop :func:`sequenced` where that costs less,
+    :func:`shaped` and :func:`counted`; ``own`` the function's variables."""
     pairs = _pairs(items) if pairs is None else pairs
     out = []
     for st in mapped(items, lambda sub: refined(sub, own, pairs)):
@@ -433,9 +431,10 @@ def each_loop(items, stops, rewrite):
     failed = {}
 
     def once(items):
-        graph = Graph(items, stops)
+        graph = None
         for lst, i, st in _loops(items):
             if id(st) not in failed:
+                graph = graph or Graph(items, stops)
                 got = rewrite(items, graph, lst, i)
                 if got is not None:
                     return swap(items, lst, got)
@@ -578,9 +577,8 @@ def widened(count, seq, wide=None):
 def narrowed(count, run, types, cond, shown):
     """``(head condition, type tree or None)`` of a byte counter ``count`` running ``run``
     (``(values, after)``) whose head ``cond`` (over ``types``, one per model, None for none)
-    wraps or is missing: an ``int8_t`` counting the values and leaving at the value past
-    them when it is not ``shown`` (:func:`exposed`) and holds them; else ``v != after`` over
-    its own type; else None."""
+    wraps or is missing: an ``int8_t`` leaving at the value past its values when it is not
+    ``shown`` (:func:`exposed`) and holds them; else ``v != after`` in its own type; else None."""
     seq, end = run
     if any(t.bits != 8 for t in types):
         return None
@@ -703,10 +701,9 @@ class Rotation:
 
     def _plan(self, count, body, alone):
         """``(head condition, last value)`` of ``count`` (its loop's body ``body``), its values
-        the same in each model (as many as with a 16-bit ``int``), or None. When ``alone``
-        (mentioned by nothing else), not kept and its head is missing or wraps, its variable
-        is :func:`narrowed` (:func:`exposed` in ``body`` or shown), else widened to ``int``
-        when that gives a condition or one that does not wrap."""
+        the same in each model, or None. When ``alone`` (mentioned by nothing else), not kept
+        and its head is missing or wraps, its variable is :func:`narrowed` (:func:`exposed` in
+        ``body`` or shown), else widened to ``int`` when that gives a head that does not wrap."""
         alone = alone and count.v not in self.keep
         shown = count.v in self.shown or exposed({count.v}, body)
         types = [type_of(self.types.get(count.v), b) for b in MODELS]

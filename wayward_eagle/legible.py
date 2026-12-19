@@ -259,10 +259,9 @@ def address_parameters(unit):
 
 def raw_hardware(unit):
     """``raw-hardware`` sites: each integer used as an address (:func:`_pointed`) whose sum
-    has a nonzero constant spelled as a literal: ``io_write(0xD401 + v, x)`` when
-    ``io_write``'s first parameter is converted to a pointer. A function-like macro taking
-    literals names its address (``REG(1)``) unless an index is added to it
-    (``REG(0) + v``)."""
+    has a nonzero constant spelled as a literal: ``io_write(0xD401 + v, x)`` when ``io_write``
+    converts its first parameter to a pointer. A function-like macro taking literals names
+    its address (``REG(1)``) unless an index is added to it (``REG(0) + v``)."""
     addressed = address_parameters(unit)
     sites = []
     for f in unit.functions:

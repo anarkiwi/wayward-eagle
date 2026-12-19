@@ -38,9 +38,8 @@ def _placed(tail, placed):
 def _sunk(items, tail, label, placed, *, after=None):  # pylint: disable=too-many-arguments
     """``items`` then ``tail``, each ``goto label`` in ``items`` leaving past ``tail``: a copy
     of ``tail`` (:func:`_placed`) on each path falling off their end. In a ``switch`` arm
-    (``after`` what follows the ``switch``) a ``break`` takes ``after`` first, as falling
-    off the arm's end does (an arm falling into the next ends in a fall, a jump), and a
-    ``goto label`` breaks."""
+    (``after`` what follows the ``switch``) a ``break`` takes ``after`` first, as falling off
+    the arm's end does, and a ``goto label`` breaks."""
     for j, st in enumerate(items):
         if _gotos([st], label) or after is not None and _breaks(st):
             nested = isinstance(st, (c_ast.If, c_ast.Switch))
@@ -79,9 +78,8 @@ def _into(st, rest, label, placed, after):
 def sunk(items, depth=0, gotos=None):
     """``items`` (nested lists first) with each label whose every ``goto`` lies in the
     statements before it in its own list gone, the statements between the first of them and
-    the label put on each path falling to it (:func:`_sunk`) where no statement of code
-    goes on two (:func:`_placed`) and that keeps the cost
-    (:func:`~wayward_eagle.c.stmt.cost`) or lowers it."""
+    the label put on each path falling to it (:func:`_sunk`) where no statement of code goes
+    on two (:func:`_placed`) and the cost (:func:`~wayward_eagle.c.stmt.cost`) does not rise."""
     gotos = _gotos(items) if gotos is None else gotos
     items = mapped(items, lambda sub: sunk(sub, depth + 1, gotos))
     k = 0

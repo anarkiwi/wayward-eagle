@@ -1,13 +1,10 @@
-"""clang's JSON AST of a C file as pycparser ``c_ast``, with clang's semantics in a side table.
-
-The pinned clang (the ``ziglang`` wheel's) dumps the translation unit; only declarations
-spelled in the main file are converted. Parentheses, implicit casts and constant-expression
-wrappers are no nodes: each node's :class:`Info` holds what clang knows of them.
-"""
+"""clang's JSON AST of a C file as pycparser ``c_ast``, with clang's semantics in a side table:
+the pinned clang (the ``ziglang`` wheel's) dumps the translation unit, and the declarations the
+main file spells are converted. Parentheses, implicit casts and constant-expression wrappers
+are no nodes: each node's :class:`Info` holds what clang knows of them."""
 
 from __future__ import annotations
 
-import copy
 import functools
 import pathlib
 import platform
@@ -19,6 +16,7 @@ import orjson
 import ziglang
 from pycparser import c_ast, c_parser
 
+from .query import clone
 from .spelling import BUILTIN_MACROS, C89, STATEMENTS, types_of, whole_definition
 
 ZIG = pathlib.Path(ziglang.__file__).parent
@@ -61,9 +59,8 @@ class Cast(NamedTuple):
 class Info:  # pylint: disable=too-few-public-methods,too-many-instance-attributes
     """What clang knows of a node: kind, type, implicit casts (innermost first), the canonical
     id of the declaration it references or declares, source range (expansion locations) and
-    first token's spelling location, an explicit cast's kind, a literal's or constant's
-    value, a declaration's ``DeclStmt`` (its begin, shared by ``int a, b;``) and ``loc``
-    (where a declaration's name is)."""
+    first token's spelling location, an explicit cast's kind, a literal's or constant's value,
+    a declaration's ``DeclStmt`` (its begin) and ``loc`` (where its name is)."""
 
     __slots__ = (
         "kind",
@@ -181,6 +178,10 @@ class Types:  # pylint: disable=too-few-public-methods
 
     def tree(self, spelling):
         """A fresh ``c_ast`` type tree of ``spelling`` with no declarator name."""
+        return clone(self.shared(spelling))
+
+    def shared(self, spelling):
+        """The one ``c_ast`` type tree of ``spelling`` every caller gets: to read, not change."""
         got = self.cache.get(spelling)
         if got is None:
             heads = "".join(f"typedef int {t};\n" for t in self.typedefs if t in spelling)
@@ -194,7 +195,7 @@ class Types:  # pylint: disable=too-few-public-methods
             else:
                 got = c_ast.TypeDecl(None, [], None, c_ast.IdentifierType([spelling]))
             self.cache[spelling] = got
-        return copy.deepcopy(got)
+        return got
 
 
 def named(tree, name):
@@ -204,6 +205,11 @@ def named(tree, name):
         t = t.type
     t.declname = name
     return tree
+
+
+def _spelling(typ):
+    """How a :class:`Type` (or spelling) is spelled, attributes dropped."""
+    return (typ if isinstance(typ, str) else typ.qual).split(ATTRIBUTE)[0]
 
 
 def _quals(tree):
@@ -233,11 +239,11 @@ class Unit:  # pylint: disable=too-many-instance-attributes
 
     def tree(self, typ):
         """A fresh ``c_ast`` type tree of a :class:`Type` (or spelling), attributes dropped."""
-        return self.types.tree((typ if isinstance(typ, str) else typ.qual).split(ATTRIBUTE)[0])
+        return self.types.tree(_spelling(typ))
 
     def qualifiers(self, typ):
         """The qualifiers of the outermost level of a :class:`Type` (``volatile``, ...)."""
-        return _quals(self.tree(typ))
+        return _quals(self.types.shared(_spelling(typ)))
 
     def info(self, node):
         """The :class:`Info` of ``node``, None for a node clang has no counterpart of."""

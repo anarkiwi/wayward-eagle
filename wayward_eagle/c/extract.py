@@ -27,6 +27,7 @@ from .stmt import (
     is_fallthrough,
     is_jump,
     labels,
+    mentions,
     names_in,
     negate,
     nested,
@@ -42,8 +43,7 @@ from .stmt import (
 
 #: The cognitive complexity above which nested blocks are extracted (SonarQube's default).
 THRESHOLD = 25
-#: The statements above which a function has each block that saves complexity cut though
-#: under :data:`THRESHOLD`: about one printed page, rule 4 of Holzmann's "Power of Ten".
+#: The statements (a printed page) above which each block saving complexity is cut regardless.
 SIZE = 60
 #: What a function returning an exit code returns (:class:`Piece`).
 STATUS = "status"
@@ -180,24 +180,35 @@ def _site(xname, site, codes):
     return [c_ast.Assignment("=", c_ast.ID(tmp), site), *tests], tmp
 
 
-def _extraction(  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
-    xname, chunk, rest, fn, same=frozenset(), graph=None, outside=None
-):
+class Rest(NamedTuple):
+    """What an extraction asks of the statements around its block: the variables they
+    mention, the labels their gotos jump to, and the control flow graph of the whole."""
+
+    names: set
+    outside: set
+    graph: Graph | None = None
+
+    @classmethod
+    def of(cls, items):
+        """The :class:`Rest` that statements ``items`` are."""
+        return cls(names_in(items), targets(items))
+
+
+def _extraction(xname, chunk, rest, fn, same=frozenset()):  # pylint: disable=too-many-locals
     """``(call site, piece, status variable)`` of extracting ``chunk`` to ``xname`` from a
-    function whose other statements are ``rest`` (control flow ``graph``), or None when a
-    goto crosses its edge, it falls into the next case, returns a value, or sets more than
-    one variable live on leaving it, or one and leaves early to elsewhere than its end;
-    ``outside``: None, or the labels the gotos of ``rest`` jump to. In a function returning
-    exit codes, a block every path of which returns is returned (:func:`_passed`)."""
+    function whose other statements are ``rest`` (:class:`Rest`, or the statements), or None:
+    a goto crosses its edge, it falls into the next case, returns a value, or sets two
+    variables live on leaving it, or one and leaves early to elsewhere than its end."""
+    rest = rest if isinstance(rest, Rest) else Rest.of(rest)
     at = At(fn.noreturn, codes=fn.status)
     kinds = _kinds(chunk, at)
-    used = names_in(rest) if graph is None else graph.leaving(chunk)
+    used = rest.names if rest.graph is None else rest.graph.leaving(chunk)
     outs = sorted(writes(chunk) & used & fn.local)
-    outside = targets(rest) if outside is None else outside
+    outside = rest.outside
     if kinds is None or labels(chunk) & outside or targets(chunk) - labels(chunk):
         return None
     if fn.status and not outs and _returns(kinds) and ends_in_jump(chunk, fn.noreturn):
-        return _passed(xname, chunk, rest, fn)
+        return _passed(xname, chunk, rest.names, fn)
     kinds -= same
     if "return" in kinds and not fn.void:
         return None
@@ -213,7 +224,7 @@ def _extraction(  # pylint: disable=too-many-arguments,too-many-positional-argum
     taken = always(body, codes, fn.noreturn) if not outs else None
     if taken is not None:
         body, ret = voided(body), None
-    inputs = _inputs(body, rest, fn)
+    inputs = _inputs(body, rest.names, fn)
     if volatiles.passes([*inputs, *outs]):
         return None
     site, piece = call(xname, inputs), Piece(xname, inputs, body, ret)
@@ -235,14 +246,15 @@ def _returns(kinds):
 
 def _inputs(body, rest, fn):
     """The parameters of a piece of statements ``body``: the variables live into it that
-    the rest of its function, ``rest``, or the function's parameters mention."""
-    shared = names_in(body) & (names_in(rest) | set(fn.params)) & fn.local
+    the rest of its function (the variables ``rest``) or the function's parameters mention."""
+    shared = names_in(body) & (rest | set(fn.params)) & fn.local
     return sorted(shared & Graph(body, fn.noreturn).live_in(), key=order)
 
 
 def _passed(xname, chunk, rest, fn):
-    """The extraction of ``chunk`` of a function returning exit codes, every path of which
-    returns one: ``return xname(..);``, the piece returning the same codes."""
+    """The extraction of ``chunk`` of a function returning exit codes (the rest of it
+    mentioning the variables ``rest``), every path of which returns one: ``return xname(..);``,
+    the piece returning the same codes."""
     inputs = _inputs(chunk, rest, fn)
     if volatiles.passes(inputs):
         return None
@@ -255,10 +267,13 @@ def _extractions(name, items, fn):
     (:func:`_extraction`), ``gain`` the cognitive complexity it saves, its call site counted."""
     graph = Graph(items, fn.noreturn)
     blocks = list(_blocks(items, 0, frozenset({"return"} if fn.void else ())))
-    seen, jumps = Counter(id(chunk) for chunk, _, _ in blocks), gotos(items)
+    seen, jumps, names = Counter(id(chunk) for chunk, _, _ in blocks), gotos(items), mentions(items)
     for chunk, depth, same in blocks:
-        outside = set(jumps - gotos(chunk)) if seen[id(chunk)] == 1 else None
-        got = _extraction(name, chunk, apart(items, chunk, []), fn, same, graph, outside)
+        if seen[id(chunk)] == 1:
+            rest = Rest(set(names - mentions(chunk)), set(jumps - gotos(chunk)), graph)
+        else:
+            rest = Rest.of(apart(items, chunk, []))._replace(graph=graph)
+        got = _extraction(name, chunk, rest, fn, same)
         if got is not None:
             yield chunk, got, cost(chunk, depth) - cost(got[1].items) - cost(got[0], depth)
 
