@@ -1,8 +1,7 @@
 """Gotos retargeted past what already holds (docs/rewrites.md, *Retargeted gotos*): a label
-right after a copy ``x = y`` of one variable to another takes its gotos before the copy when
-``x == y`` already holds at every one of them, on every path to it, so the copy runs on
-them as a no-op and the label can go where :mod:`~wayward_eagle.c.sink` and
-:mod:`~wayward_eagle.c.joins` take it."""
+right after a copy ``x = y`` takes its gotos before the copy when ``x == y`` already holds at
+each of them, on every path to it, so the copy runs on them as a no-op and the label can go
+where :mod:`~wayward_eagle.c.sink` and :mod:`~wayward_eagle.c.joins` take it."""
 
 from __future__ import annotations
 

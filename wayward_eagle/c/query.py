@@ -72,10 +72,9 @@ def _attrs(n):
 
 def key(n, unit=None, by_name=False, converted=True):
     """``n``'s structure, equal exactly when the trees are. Given ``unit``: a name by the
-    identity of its declaration (``by_name``: by its name and whether it is at file scope),
-    a declaration by its name and canonical type, and an expression by its canonical type
-    and implicit casts too (``converted`` False: not those its context applies to ``n``
-    itself, so ``i`` keys alike as an index and as an operand promoted to ``int``)."""
+    identity of its declaration (``by_name``: by its name and whether it is at file scope), a
+    declaration by its name and canonical type, an expression by its canonical type and
+    implicit casts too (``converted`` False: not those its context applies to ``n`` itself)."""
     if n is None:
         return None
     if unit is None:
@@ -94,6 +93,20 @@ def key(n, unit=None, by_name=False, converted=True):
     ):
         sub += tuple(key(c) for c in kids(n) if isinstance(c, TYPES))
     return (type(n).__name__, extra, sub)
+
+
+def clone(n):
+    """A copy of ``n`` sharing no node or list with it, each ``coord`` shared."""
+    out = object.__new__(type(n))
+    for slot in n.__slots__:
+        if slot != "__weakref__":
+            v = getattr(n, slot)
+            if isinstance(v, c_ast.Node):
+                v = clone(v)
+            elif isinstance(v, list):
+                v = [clone(x) if isinstance(x, c_ast.Node) else x for x in v]
+            setattr(out, slot, v)
+    return out
 
 
 def replaced(n, f):

@@ -37,11 +37,10 @@ class _Counter(NamedTuple):
 
 
 def lockstepped(items, types, stops=None, widen=None, shown=frozenset()):
-    """``items`` with every ``for`` loop whose counters fold into one folded
-    (:func:`_folded`); ``types`` the variables' type trees, ``stops`` noreturn calls; when
-    ``widen`` (names that must keep their type), a counter it lacks may be
-    :func:`~.refine.narrowed` (``shown`` those taken as :func:`~.refine.exposed`) or else
-    become ``int``."""
+    """``items`` with every ``for`` loop whose counters fold into one folded (:func:`_folded`);
+    ``types`` the variables' type trees, ``stops`` noreturn calls; when ``widen`` (names that
+    must keep their type), a counter it lacks may be :func:`~.refine.narrowed` (``shown``
+    those taken as :func:`~.refine.exposed`) or else become ``int``."""
 
     def fold(items, graph, lst, i):
         wide = None if widen is None else _alone(items, lst, i, widen)
@@ -200,9 +199,8 @@ class _Scope(NamedTuple):
 def _plan(counters, u, v, scope):
     """``(rank, {w: expression of u}, u, condition, new type or None)`` of the loop counting
     ``u`` (its own ``v``), stepped by one, its condition :meth:`Count.head` of ``u`` alone
-    (``u`` :func:`~.refine.narrowed`, else an ``int``, when ``scope`` lets it and its head
-    would wrap); every other counter dead after the loop and affine in ``u`` folded into its
-    reads; or None."""
+    (``u`` :func:`~.refine.narrowed`, else an ``int``, when ``scope`` lets it and its head would
+    wrap); every other counter dead after the loop and affine in ``u`` folded; or None."""
     me = counters[u]
     seq, end = me.values[:-1], me.values[-1]
     if not _by_one(seq, type_of(scope.types.get(u), MODELS[0])):

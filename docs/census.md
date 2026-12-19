@@ -14,7 +14,7 @@ returns a `Report` (`sites`, `complexity`, `locals`, `lines`, `statements`, `nam
 
 Two engines find sites, both pinned as dependencies so results do not depend on the host:
 
-- **clang-tidy** (`clang-tidy==23.1.4` wheel): one run per file with the checks below,
+- **clang-tidy** (`clang-tidy==23.1.6` wheel): one run per file with the checks below,
   each diagnostic mapped to a class, read from the YAML it exports (`--export-fixes`), lines
   from the file offsets. Configuration is passed inline, so no `.clang-tidy` file applies.
 - **AST**: checks written here over clang's AST as the [C layer](c.md) holds it (the

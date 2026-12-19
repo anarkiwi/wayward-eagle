@@ -289,6 +289,11 @@ def test_subsumed_cast_by_context(tmp_path, body, found):
             "void f(int c) { if (c) { int t = g; g = t; } else { int t = c; g = t; } }",
             0,
         ),
+        (
+            "void f(int c, int x) { switch (c) { if (x) { case 1: g = 1; } else { case 2: g = 1; }"
+            " default: g = 2; } }",
+            0,
+        ),
     ],
 )
 def test_common_arm_statements(tmp_path, body, n):
@@ -445,6 +450,7 @@ def test_status_call(tmp_path, body, status):
         ("int f(int *p) { int v = g; *p = 1; return v; }", None),
         ("uint8_t b[2];\nint f(void) { int v = g; b[1] = 1; return v; }", "v copies g"),
         ("void f(int a) { int v = a; while (v) { a = 0; } }", None),
+        ("struct S { int m; };\nint f(int a) { struct S s; s.m = a; return s.m; }", None),
     ],
 )
 def test_copy_variable(tmp_path, body, detail):
@@ -572,7 +578,7 @@ def test_tidy_errors_are_errors(tmp_path):
     path = tmp_path / "t.c"
     path.write_text("void f(void) {}\n", encoding="utf-8")
     with pytest.raises(cen.CensusError):
-        cen.Unit(path).tidy(["-DX=", "-include", str(tmp_path / "missing.h")])
+        cen.Unit(path).tidied(cen.Tidy(path, ["-include", str(tmp_path / "missing.h")]))
 
 
 def test_function_at_file_scope(tmp_path):

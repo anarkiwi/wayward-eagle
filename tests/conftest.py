@@ -73,8 +73,7 @@ def deep(n, body):
 
 LOCAL = {"v1", "v2", "v3", "v4", "v5", "v6"}
 
-#: Definitions of :data:`HEAD`'s functions and a ``main`` running ``f`` over the globals'
-#: values, printing every call and the globals after each run (a ``trap`` ends a run).
+#: :data:`HEAD`'s functions and a ``main`` printing every call and the globals of each run of ``f``.
 DRIVER = """
 #include <setjmp.h>
 #include <stdio.h>

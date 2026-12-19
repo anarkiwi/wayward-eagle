@@ -27,6 +27,7 @@ from .fold import folded
 from .front import Opaque
 from .listflow import Graph, unpassed
 from .outline import outlined
+from .printer import render_each
 from .refine import INT8, Rotation, refined
 from .shifts import definition, helpers, is_helper
 from .stmt import (
@@ -558,15 +559,7 @@ def reduce_function(
     """``[FuncDef]`` of C function ``fd`` rewritten (:func:`reduced`): the definitions of the
     :data:`~.shifts.HELPERS` they call first, then the functions it is cut into (each
     ``static``, none named as in ``taken``), ``fd``'s own last; ``[fd]`` when its locals cannot
-    move. ``noreturn``: functions that never return; ``status``: exit codes;
-    ``outer``: ``{name: declarator}`` of the file-scope objects and functions it may mention
-    (:func:`declarators`), which single-use temporaries are folded by; ``carries``: whether
-    add-with-carry chains become sums (:mod:`~wayward_eagle.c.carry`); ``recut``: whether
-    labelled pieces are cut again (:mod:`~wayward_eagle.c.recut`); ``name``: None, or a
-    callable giving a piece (``FuncDef``) of the function a name (:func:`~.naming.named`);
-    ``volatile``: names whose accesses are volatile beside those its declarations and
-    ``outer`` spell so (:func:`~.volatiles.scope`), all kept as they are; ``loop_decls``:
-    whether a ``for`` may declare its counter (C99)."""
+    move. The arguments are as docs/c.md gives them (*Reducing*)."""
     context = (frozenset(noreturn), status, outer, carries)
     volatile = frozenset(volatile)
     token = LOOP_DECLS.set(loop_decls)
@@ -859,8 +852,7 @@ DIRECTIVE = re.compile(rb"^[ \t]*#[ \t]*(?!line\b|\d)\w", re.M)
 
 #: A macro definition, its name.
 MACRO = re.compile(rb"^[ \t]*#[ \t]*define[ \t]+(\w+)", re.M)
-#: The error handler :func:`reduce_unit`'s text keeps a file's bytes that are not UTF-8
-#: with: written with it too, the file is as it was.
+#: The error handler that keeps a file's bytes that are not UTF-8 through decoding and writing.
 BYTES = "surrogateescape"
 
 
@@ -874,8 +866,7 @@ def _utf8(text):
 
 def _names(f):
     """The identifiers definition ``f`` declares or names."""
-    out = {n.name for n in q.walk(f) if isinstance(n, c_ast.ID)}
-    return out | {n.name for n in q.walk(f) if isinstance(n, c_ast.Decl) and n.name}
+    return {n.name for n in q.walk(f) if isinstance(n, (c_ast.ID, c_ast.Decl)) and n.name}
 
 
 def _defined(unit):
@@ -923,17 +914,14 @@ def spliceable(unit):
 
 def reduce_unit(unit, status=None, functions=None, carries=True, recut=True):
     """The C text of :class:`~wayward_eagle.c.Unit` ``unit`` with each function definition
-    (of the names ``functions``, all when None) reduced (:func:`reduce_function`, with
-    ``carries`` and ``recut``) in place, each :data:`~.shifts.HELPERS` defined with the
-    first that calls it, the rest of the file as written: its bytes that are not UTF-8 are
-    held as :data:`BYTES` holds them."""
-    from .printer import render  # pylint: disable=import-outside-toplevel
-
+    (of the names ``functions``, all when None) reduced (:func:`reduce_function`) in place,
+    each :data:`~.shifts.HELPERS` defined with the first that calls it, the rest of the file
+    as written: its bytes that are not UTF-8 are held as :data:`BYTES` holds them."""
     if b"__LINE__" in unit.text:
         return unit.text.decode(errors=BYTES)
     noreturn = {s.name for s in unit.symbols.values() if s.noreturn}
     taken = {s.name for s in unit.symbols.values() if s.function is None}
-    out, at, defined = [], 0, set()
+    made, defined = [], set()
     outer = declarators(unit)
     ok = spliceable(unit)
     for f in unit.functions:
@@ -955,7 +943,17 @@ def reduce_unit(unit, status=None, functions=None, carries=True, recut=True):
             continue
         got = [g for g in got if not (is_helper(g) and g.decl.name in defined)]
         defined.update(g.decl.name for g in got if is_helper(g))
-        out.append(unit.text[at : unit.sema[f].begin.offset].decode(errors=BYTES))
-        out.append(render(prototypes(got) + got, unit.macros))
-        at = unit.sema[f].end.offset + unit.sema[f].end.toklen
+        info = unit.sema[f]
+        made.append((info.begin.offset, info.end.offset + info.end.toklen, prototypes(got) + got))
+    return _spliced(unit, made)
+
+
+def _spliced(unit, made):
+    """``unit``'s text with the declarations of each ``(begin, end, declarations)`` of ``made``,
+    rendered, in place of its bytes from ``begin`` to ``end``."""
+    out, at = [], 0
+    texts = render_each([nodes for _, _, nodes in made], unit.macros)
+    for (begin, end, _), text in zip(made, texts):
+        out += [unit.text[at:begin].decode(errors=BYTES), text]
+        at = end
     return "".join(out) + unit.text[at:].decode(errors=BYTES)

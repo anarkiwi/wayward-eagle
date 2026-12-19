@@ -18,8 +18,7 @@ STATEMENTS = (*q.LOOPS, *q.JUMPS, c_ast.If, c_ast.Switch, c_ast.Compound, c_ast.
     c_ast.Decl,
     c_ast.DeclList,
 )
-#: The predefined macros naming when and where a file is compiled: no ``#define`` spells
-#: them, and their value is the build's, so each is printed by its name.
+#: The predefined macros naming when and where a file is compiled, each printed by its name.
 BUILTIN_MACROS = frozenset({"__DATE__", "__TIME__", "__TIMESTAMP__", "__FILE__", "__BASE_FILE__"})
 
 #: The compiler flags selecting a C standard before C99.

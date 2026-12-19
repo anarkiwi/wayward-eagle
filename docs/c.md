@@ -131,7 +131,8 @@ c.key(a.body, unit, True) == c.key(b.body, unit, True)  # equal but for which lo
 `render(nodes, macros=None, lines=None)` prints declarations and functions with
 `Generator`, then lays the text out with the pinned clang-format (`clang-format==23.1.5`,
 LLVM style); `text(node, ...)` is the unformatted generator output, `format_c(source)` the
-formatter alone. `Generator` subclasses pycparser's `CGenerator`:
+formatter alone. `printer.render_each(groups, macros=None)` is `render` of each list of
+`groups` in one clang-format run, as `reduce_unit` prints a file's functions. `Generator` subclasses pycparser's `CGenerator`:
 
 - attributes as GNU `__attribute__((...))`;
 - each node of `macros` as its macro's name;
@@ -199,3 +200,10 @@ Modules the reducer is built from, each over bare `c_ast`:
 | `wayward_eagle.c.finish` | the last rewrites of each piece, in order (`finished`, [finishing](rewrites.md#finishing)) |
 | `wayward_eagle.c.derive` | piece parameters computed from the others a piece takes ([derived parameters](rewrites.md#preparing-and-finishing)) |
 | `wayward_eagle.c.naming` | pieces renamed by the caller's `name` callback |
+| `wayward_eagle.c.extract` | blocks cut into functions of their own while a function is too complex or too long (`extracted`, `Piece`), and ends left by one arm first (`ending`) |
+| `wayward_eagle.c.consts` | constant arguments of pieces substituted, inlined or specialised per value (`specialised`) |
+| `wayward_eagle.c.recut` | reduced functions left with top-level labels cut again (`recut`) |
+| `wayward_eagle.c.lockstep` | counters a `for` steps in lockstep folded into one (`lockstepped`) |
+| `wayward_eagle.c.sink`, `wayward_eagle.c.joins`, `wayward_eagle.c.retarget`, `wayward_eagle.c.outline` | forward gotos as structure: tails sunk onto the paths falling to a label (`sunk`), gotos by their reaching condition (`rejoined`), gotos moved before a copy that already holds (`retargeted`), tails outlined into a function (`outlined`) |
+| `wayward_eagle.c.argue`, `wayward_eagle.c.returns`, `wayward_eagle.c.shifts` | stores folded into the tail call after them (`argued`), a value stored in every arm returned from each (`returned`), byte sign tests' shifts as `asr8` and its definition (`shifted`, `HELPERS`) |
+| `wayward_eagle.c.model`, `wayward_eagle.c.spelling` | integer data models as clang evaluates them for a target; how the source spells what clang parsed (macros, the standard, parameter lists) |

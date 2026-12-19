@@ -1,9 +1,7 @@
-"""Score the reducer on obfuscated C (docs/ioccc.md): ``ioccc_score.py [OUTDIR] [-j N]
-[--only GLOB] [--winners DIR] [--fetch]``. The IOCCC winners
-(https://github.com/ioccc-src/winner, at :data:`REV`) are fetched once into the gitignored
-``out/ioccc/winner``; each entry is built with its Makefile's flags, reduced, rebuilt and
-run on the original's probes. Outcomes, complexity and census sites before and after go to
-``OUTDIR/score.json`` (default ``out/ioccc/score``), a summary to stdout."""
+"""Score the reducer on the IOCCC winners (docs/ioccc.md): ``ioccc_score.py [OUTDIR] [-j N]
+[--only GLOB] [--winners DIR] [--fetch]``. Each entry, fetched once into the gitignored
+``out/ioccc/winner``, is built, reduced, rebuilt and run on the original's probes; outcomes,
+complexity and census sites before and after go to ``OUTDIR/score.json``."""
 
 import argparse
 import concurrent.futures
@@ -117,48 +115,63 @@ def entries(root, only):
             yield name, mk.parent
 
 
-#: The build environment: ``__DATE__`` and ``__TIME__`` fixed, so builds made at different
-#: times compile the same program.
+#: The build environment: ``__DATE__`` and ``__TIME__`` fixed, so every build is of one program.
 BUILD_ENV = {**os.environ, "SOURCE_DATE_EPOCH": "0", "LC_ALL": "C"}
 
 
-#: The clock every probe starts at (libfaketime), so a program reading the time or seeding
-#: from it runs alike in each build.
+#: The clock every probe starts at (libfaketime): a program reading the time runs alike each time.
 CLOCK = "@2000-01-01 00:00:00"
 
 
-#: The options of the original's checking build: unoptimised, stopping at the first
-#: undefined behaviour the sanitizers see (a probe it stops on compares nothing).
+#: The original's checking build: unoptimised, stopping at the first undefined behaviour seen.
 CHECKED = ("-O0", "-fsanitize=address,undefined", "-fno-sanitize-recover=all")
 
 
-def build(src, flags, out, cwd, opt=("-O1",)):
-    """Compile ``src`` to ``out`` with options ``opt``; True when it builds."""
+def build(src, flags, out, cwd, opt=("-O1",), *, timeout=120):  # pylint: disable=too-many-arguments
+    """Compile ``src`` to ``out`` with options ``opt``; True when it builds in ``timeout``
+    seconds."""
     cc, ld = flags
-    run = subprocess.run(
-        ["gcc", *PERMISSIVE, *opt, *cc, src.name, "-o", str(out), *ld, "-lm"],
-        cwd=cwd,
-        capture_output=True,
-        timeout=120,
-        env=BUILD_ENV,
-        check=False,
-    )
+    try:
+        run = subprocess.run(
+            ["gcc", *PERMISSIVE, *opt, *cc, src.name, "-o", str(out), *ld, "-lm"],
+            cwd=cwd,
+            capture_output=True,
+            timeout=timeout,
+            env=BUILD_ENV,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return False
     return run.returncode == 0
 
 
-def main_falls_off(src, flags, cwd):
+def main_falls_off(src, flags, cwd, *, timeout=120):
     """Whether ``main`` of ``src`` may end without returning a value, which leaves the exit
-    status undefined before C99 (gcc's ``-Wreturn-type``, in the entry's own standard)."""
+    status undefined before C99 (gcc's ``-Wreturn-type``, in the entry's own standard); True
+    when gcc does not tell in ``timeout`` seconds."""
     cc, _ = flags
-    run = subprocess.run(
-        ["gcc", *PERMISSIVE[1:], "-O1", "-Wreturn-type", *cc, "-c", src.name, "-o", "/dev/null"],
-        cwd=cwd,
-        capture_output=True,
-        text=True,
-        timeout=120,
-        env=BUILD_ENV,
-        check=False,
-    )
+    try:
+        run = subprocess.run(
+            [
+                "gcc",
+                *PERMISSIVE[1:],
+                "-O1",
+                "-Wreturn-type",
+                *cc,
+                "-c",
+                src.name,
+                "-o",
+                "/dev/null",
+            ],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env=BUILD_ENV,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return True
     where = None
     for line in run.stderr.splitlines():
         if "In function '" in line:
@@ -300,10 +313,9 @@ class Probing(NamedTuple):
 
 def behaviour(entry, builds, run, probing):
     """``(outcome, probes compared)`` of the reduced build ``builds[2]`` against the original
-    ``builds[0]`` on the same probes, in the fields the original's checking build
-    (``builds[1]``) agrees on, the exit status only where ``probing`` counts it; a probe
-    the reduced build is not steady on within the time is run again with :data:`SLOW` times
-    as long."""
+    ``builds[0]`` in the fields its checking build ``builds[1]`` agrees on (the exit status
+    only where ``probing`` counts it); a probe the reduced build does not settle on in time
+    is run again with :data:`SLOW` times as long."""
     slow = probing.timeout * SLOW
     want, alt, got = (probes(b, entry, run, probing.stdins, probing.timeout) for b in builds)
     got = [

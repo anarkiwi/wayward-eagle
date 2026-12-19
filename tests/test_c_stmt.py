@@ -1,6 +1,10 @@
 """Statement lists read with their unchanged statements shared, and goto counts."""
 
+from pycparser import c_ast
+
+from conftest import LOCAL
 from wayward_eagle.c import extract as ex
+from wayward_eagle.c import reduce as r
 from wayward_eagle.c import stmt
 
 BODY = """
@@ -47,6 +51,41 @@ def test_gotos_outside_a_list_are_the_rest_s_targets(cc):
     for chunk in _blocks(items):
         outside = set(stmt.gotos(items) - stmt.gotos(chunk))
         assert outside == stmt.targets(stmt.swap(items, chunk, []))
+
+
+def test_mentions_outside_a_list_are_the_rest_s_names(cc):
+    """The counts less a list's are the variables the statements around it mention, one a
+    statement holding the list reads in its own condition among them."""
+    items = cc.items("v1 = p; " + BODY + " if (v2) { v3 = v2; w(v1); }")
+    assert set(stmt.mentions(items)) == stmt.names_in(items)
+    for chunk in _blocks(items):
+        outside = set(stmt.mentions(items) - stmt.mentions(chunk))
+        assert outside == stmt.names_in(stmt.swap(items, chunk, []))
+    last = stmt.children(items[-1])[0]
+    assert "v2" in stmt.mentions(items) - stmt.mentions(last)
+    assert "v3" not in stmt.mentions(items) - stmt.mentions(last)
+
+
+def test_a_list_two_statements_hold_is_extracted_from_both(cc):
+    """A variable only a list held twice mentions is no parameter of its extraction, which
+    takes the list out of both; one a second, equal list mentions too is."""
+    fn = r.Function([], LOCAL, True)
+
+    def pieces(first, second):
+        arms = (("p", first), ("q", second))
+        items = [c_ast.If(c_ast.ID(c), stmt.braced(b), stmt.braced([])) for c, b in arms]
+        found = ex._extractions("f_x1", items, fn)  # pylint: disable=protected-access
+        return [piece.args for chunk, (_, piece, _), _ in found if chunk]
+
+    shared = cc.items("w(v1); x();")
+    assert pieces(shared, shared) == [[], []]
+    assert pieces(shared, cc.items("w(v1); x();")) == [["v1"], ["v1"]]
+
+
+def test_a_switch_body_with_a_statement_under_no_label_is_one_list(cc):
+    """A ``switch`` as written, a statement of it under no label, nests its body whole."""
+    (sw,) = stmt.block(cc.fn("switch (k) { ; case 1: x(); }").body)
+    assert stmt.children(sw) == [stmt.block(sw.stmt)] and len(stmt.children(sw)[0]) == 2
 
 
 def test_positions_index_each_statement_and_skip_nested_lists(cc):

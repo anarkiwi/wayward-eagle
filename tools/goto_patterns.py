@@ -1,8 +1,7 @@
 """The patterns behind the gotos of lifted C files, ranked by count: ``goto_patterns.py
-[-I DIR]... [--jobs N] [--examples K] [--files TEXT] FILE...`` parses each file (headers in
-``-I`` and its own directory) and sorts each goto into the first pattern that fits it
-(:data:`PATTERNS`), printing each pattern's gotos, files and examples (``--files``: and the
-files holding a pattern naming ``TEXT``)."""
+[-I DIR]... [--jobs N] [--examples K] [--files TEXT] FILE...`` sorts each goto into the first
+of :data:`PATTERNS` that fits it and prints each pattern's gotos, files and examples
+(``--files``: and the files holding a pattern naming ``TEXT``)."""
 
 import argparse
 import collections

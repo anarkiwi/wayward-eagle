@@ -1,8 +1,7 @@
-"""Find the functions whose reduction breaks an IOCCC entry (docs/ioccc.md).
-
-``ioccc_triage.py SCOREDIR ENTRY...``: each function of an entry tools/ioccc_score.py scored
-into SCOREDIR is reduced alone, rebuilt and probed; those whose program no longer builds or
-behaves differently are printed, with the first compiler error of each that does not build."""
+"""Find the functions whose reduction breaks an IOCCC entry (docs/ioccc.md):
+``ioccc_triage.py SCOREDIR ENTRY...`` reduces each function of an entry tools/ioccc_score.py
+scored into SCOREDIR alone, rebuilds and probes it, and prints those whose program fails to
+build (with the first compiler error) or behaves differently."""
 
 import argparse
 import pathlib

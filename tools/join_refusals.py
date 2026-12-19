@@ -1,9 +1,7 @@
 """Why the joiner (:mod:`wayward_eagle.c.joins`) keeps labels, over pickled
 ``reduce_function`` calls (:mod:`tools.reduce_hook`): ``join_refusals.py [--jobs N]
-[--examples K] [--pattern TEXT] PKL...`` replays each call and, for each label a ``rejoined``
-call leaves, gives the first reason that keeps it, summed over the gotos the call's result
-holds by their pattern (:func:`goto_patterns.pattern`; ``--pattern``: only patterns naming
-``TEXT``)."""
+[--examples K] [--pattern TEXT] PKL...`` replays each call and gives the first reason that
+keeps each label left, summed over the result's gotos by :func:`goto_patterns.pattern`."""
 
 import argparse
 import collections

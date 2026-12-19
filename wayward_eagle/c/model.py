@@ -40,8 +40,7 @@ INTEGERS = (
     "__int128",
     "unsigned __int128",
 )
-#: A translation unit whose enumerators are each type's width, and whether ``char`` is
-#: signed, as clang evaluates them for a target.
+#: A translation unit whose enumerators are each type's width and whether ``char`` is signed.
 PROBE = "enum {\n%s\n  char_signed = (char)-1 < 0\n};\n" % "\n".join(
     ("#ifdef __SIZEOF_INT128__\n" if "__int128" in t else "")
     + f"  w{k} = sizeof({t}) * __CHAR_BIT__,"
