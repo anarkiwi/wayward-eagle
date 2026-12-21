@@ -96,7 +96,7 @@ def sunk(items, depth=0, gotos=None):
         except _Held:
             k += 1
             continue
-        if cost(new, depth) > cost(items[i:k], depth):
+        if cost(new, depth) > cost(items[i:k], depth) or labels(items[i:k]) - labels(new):
             k += 1
             continue
         gotos[name] = 0
