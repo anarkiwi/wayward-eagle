@@ -94,3 +94,14 @@ def test_an_arm_falling_off_its_end_leaves_the_switch_and_takes_the_tail(cc, tmp
         f" case 1: {arm} break; case 2: {arm} break; case 3: w(9); goto L9; }}"
         " k = v1 + k; L9:; w(k); }",
     )
+
+
+def test_switch_tail_entered_by_goto(cc, tmp_path):
+    """An arm and an outside jump both enter the tail of a switch with no fallthrough."""
+    src = (
+        "if (p) { switch (p) { default: goto L3; case 1: goto L4; }"
+        " L3:; k = 9; L4:; w(k); return; } goto L3;"
+    )
+    got = sink.sunk(cc.items(src))
+    assert set(stmt.gotos(got)) <= stmt.labels(got)
+    behaves(tmp_path, "void f(void) { " + src + " }")

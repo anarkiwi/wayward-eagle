@@ -163,3 +163,12 @@ def test_dead_reads_of_array_elements_go(cc):
     got = flow.unstored(items, {"v1"}, None, r.declarators(unit))
     assert cc.text(got) == "{ v1 = V[p]; v1 = P[p]; v1 = R[p] + V[0]; x(); }"
     assert cc.text(flow.unstored(items, {"v1"})) == cc.text(items)
+
+
+def test_jump_into_nested_body(cc, tmp_path):
+    """A reachable label keeps its enclosing statements even with no ordinary entry."""
+    src = "goto L1; if (p) { for (;;) { x(); L1:; w(k); break; } } y();"
+    assert cc.same(
+        flow.reachable(cc.items(src)), "goto L1; if (p) { for (;;) { L1:; w(k); break; } } y();"
+    )
+    behaves(tmp_path, "void f(void) { " + src + " }")
