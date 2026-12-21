@@ -18,7 +18,6 @@ from .stmt import (
     block,
     braced,
     children,
-    dropped,
     heads,
     is_fallthrough,
     never,
@@ -28,6 +27,7 @@ from .stmt import (
     rehead,
     remap,
     settled,
+    spliced,
 )
 
 
@@ -316,8 +316,12 @@ def reachable(items, stops=None):
     """``items`` without the statements control never reaches."""
     graph = Graph(items, stops)
     seen = graph.reachable()
-    gone = {(id(lst), i) for lst, i, _ in positions(items) if graph.at[(id(lst), i)] not in seen}
-    return dropped(items, gone)
+
+    def keep(lst, i, st):
+        """A goto can enter a nested body without reaching its enclosing statement's head."""
+        return [st] if graph.at[id(lst), i] in seen or any(children(st)) else []
+
+    return spliced(items, keep)
 
 
 def unstored(items, local, stops=None, outer=None):
