@@ -63,3 +63,57 @@ def charges(flow):
             yield Charge(
                 "temporary", part.reason, 1, d.node, _temporary(flow, part), part, d in copies
             )
+
+
+def graph(flow):
+    """JSON-ready charges, ordered syntax edges and CFG edges for one function."""
+    nodes = q.walk(flow.fd.body)
+    index = {node: i for i, node in enumerate(nodes)}
+    cfg = flow.cfg
+    events = []
+    for event in charges(flow):
+        row = {
+            "metric": event.metric,
+            "reason": event.reason,
+            "cost": event.cost,
+            "node": index[event.node],
+            "motif": event.motif,
+        }
+        part = event.witness
+        if isinstance(part, q.CognitivePart):
+            row["ancestors"] = [index[n] for n in part.ancestors]
+        else:
+            row.update(
+                vertex=part.definition.vertex,
+                uses=[(x, index[u]) for x, u in part.uses],
+                merged=part.merged,
+                replaceable=event.replaceable,
+            )
+        events.append(row)
+    return {
+        "function": flow.fd.decl.name,
+        "syntax": [_syntax(flow.unit, n, index) for n in index],
+        "entry": cfg.entry,
+        "exit": cfg.exit,
+        "vertices": [
+            {"node": index.get(n), "origin": index.get(origin), "successors": successors}
+            for n, origin, successors in zip(cfg.nodes, cfg.origin, cfg.succ)
+        ],
+        "charges": events,
+    }
+
+
+def _syntax(unit, node, index):
+    row = {"kind": type(node).__name__, "children": [index[c] for c in q.kids(node)]}
+    if hasattr(node, "op"):
+        row["operator"] = node.op
+    info = unit.sema.get(node)
+    if info and info.begin and info.end:
+        row.update(
+            line=info.begin.line,
+            column=info.begin.col,
+            start=info.begin.offset,
+            stop=info.end.offset + info.end.toklen,
+            macro=info.begin.macro or info.end.macro,
+        )
+    return row

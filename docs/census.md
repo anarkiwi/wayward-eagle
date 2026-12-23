@@ -432,3 +432,10 @@ node kind and its ordered immediate non-type children. They discard names,
 literal values, deeper operands and types. Matching shapes alone establish
 neither semantic equivalence nor safe substitution. Expansion locations can
 coincide within macros, so retain the node when distinguishing occurrences.
+
+`wayward_eagle.attribution.graph(flow)` exports one function as JSON-ready
+data. Syntax node IDs index `syntax` in body preorder. Vertex IDs index
+`vertices`, including entry, exit and joins. Both are local to that graph.
+Source spans use half-open byte offsets at expansion locations where available.
+Charge records link to syntax IDs. Temporary uses pair a vertex ID with a
+syntax ID so distinct reads at the same vertex remain distinguishable.

@@ -1,9 +1,10 @@
 """End-to-end graph charges against the census of the same translation unit."""
 
+import json
 import sys
 from collections import Counter
 
-from wayward_eagle.attribution import charges
+from wayward_eagle.attribution import charges, graph
 from wayward_eagle.census import Unit
 from wayward_eagle.c import front
 
@@ -47,3 +48,20 @@ def test_deep_dump(tmp_path, monkeypatch):
         assert front.load(path).functions[0].decl.name == "f"
     finally:
         sys.setrecursionlimit(limit)
+
+
+def test_graph(tmp_path):
+    """Resolve a definition, both reads, and the enclosing branch by exported id."""
+    path = tmp_path / "sample.c"
+    path.write_text("int f(int x){int v=x; if(x){if(v+v)return 1;} return 0;}")
+    unit = Unit(path)
+    data = json.loads(json.dumps(graph(unit.flow(unit.functions[0]))))
+    outer, inner, store = data["charges"]
+    assert inner["ancestors"] == [outer["node"]]
+    assert data["vertices"][store["vertex"]]["node"] == store["node"]
+    left, right = store["uses"]
+    assert left[0] == right[0]
+    predicate = data["syntax"][data["vertices"][left[0]]["node"]]
+    assert predicate["operator"] == "+"
+    assert predicate["children"] == [left[1], right[1]]
+    assert path.read_bytes()[predicate["start"] : predicate["stop"]] == b"v+v"
