@@ -6,6 +6,7 @@ are no nodes: each node's :class:`Info` holds what clang knows of them."""
 from __future__ import annotations
 
 import functools
+import json
 import pathlib
 import platform
 import re
@@ -976,7 +977,12 @@ def load(path, include=(), args=(), target=HOST):
     """The :class:`Unit` of C file ``path``, its headers in directories ``include``, parsed
     by the pinned clang for ``target`` with further compiler ``args``."""
     path = str(pathlib.Path(path).resolve())
-    data = orjson.loads(dump(path, [*(f"-I{d}" for d in include), *args], target))
+    raw = dump(path, [*(f"-I{d}" for d in include), *args], target)
+    try:
+        data = orjson.loads(raw)
+    except orjson.JSONDecodeError:
+        data = json.loads(raw)
+    del raw
     imp = _Import(path)
     ext = imp.unit(data)
     unit = Unit(path, c_ast.FileAST(ext), imp.sema, imp.symbols, target, imp.macros, imp.types)

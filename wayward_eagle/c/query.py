@@ -5,6 +5,7 @@ and the variable queries use clang's declarations and types instead of names."""
 from __future__ import annotations
 
 import copy
+from typing import NamedTuple
 
 from pycparser import c_ast
 
@@ -300,32 +301,71 @@ def cognitive(n, nest=0, logic=None):
     ``readability-function-cognitive-complexity`` counts it: ``if``, ``?:``, ``switch`` and
     loops one plus their nesting, ``else if``, ``else``, ``goto`` and each sequence of like
     logical operators (``logic`` the one ``n`` is in) one; bodies one level deeper."""
+    return sum(part.cost for part in cognitive_parts(n, nest, logic))
+
+
+class CognitivePart(NamedTuple):
+    """A contribution to cognitive complexity and the controls enclosing its evaluation."""
+
+    node: c_ast.Node
+    kind: str
+    cost: int
+    ancestors: tuple[c_ast.Node, ...]
+
+
+def cognitive_parts(n, nest=0, logic=None):
+    """Yield the contributions to :func:`cognitive` in preorder. Ancestors are the
+    controls whose bodies contain the contribution, outermost first. An else belongs to
+    the false arm, and each else-if starts at the depth of the first if."""
+    yield from _parts(n, nest, logic, ())
+
+
+def _parts(n, nest, logic, ancestors):
     if n is None:
-        return 0
+        return
     if isinstance(n, c_ast.If):
-        return _if(n, nest, 1 + nest)
+        yield from _branches(n, nest, ancestors)
+        return
     if isinstance(n, (*LOOPS, c_ast.Switch)):
+        kind = "do-while" if isinstance(n, c_ast.DoWhile) else type(n).__name__.lower()
+        yield CognitivePart(n, kind, 1 + nest, ancestors)
         heads = (n.init, n.cond, n.next) if isinstance(n, c_ast.For) else (n.cond,)
-        return 1 + nest + sum(cognitive(h, nest) for h in heads) + cognitive(n.stmt, nest + 1)
+        for head in heads:
+            yield from _parts(head, nest, None, ancestors)
+        yield from _parts(n.stmt, nest + 1, None, ancestors + (n,))
+        return
     if isinstance(n, c_ast.TernaryOp):
-        arms = cognitive(n.iftrue, nest + 1, logic) + cognitive(n.iffalse, nest + 1, logic)
-        return 1 + nest + cognitive(n.cond, nest, logic) + arms
+        yield CognitivePart(n, "ternary", 1 + nest, ancestors)
+        yield from _parts(n.cond, nest, logic, ancestors)
+        for arm in (n.iftrue, n.iffalse):
+            yield from _parts(arm, nest + 1, logic, ancestors + (n,))
+        return
     if isinstance(n, c_ast.BinaryOp) and n.op in LOGICAL:
-        out, logic = int(n.op != logic), n.op
-    else:
-        out = 1 if isinstance(n, c_ast.Goto) else 0
-        logic = logic if isinstance(n, THROUGH) else None
-    return out + sum(cognitive(k, nest, logic) for k in kids(n) if not isinstance(k, TYPES))
+        if n.op != logic:
+            yield CognitivePart(n, n.op, 1, ancestors)
+        logic = n.op
+    elif not isinstance(n, THROUGH):
+        if isinstance(n, c_ast.Goto):
+            yield CognitivePart(n, "goto", 1, ancestors)
+        logic = None
+    for child in kids(n):
+        if not isinstance(child, TYPES):
+            yield from _parts(child, nest, logic, ancestors)
 
 
-def _if(n, nest, here):
-    """The complexity of ``if`` ``n`` counted ``here``, its ``else if`` chain one each; an
-    arm that is a bare ``goto`` adds nothing, as clang-tidy counts it."""
-    out = here + cognitive(n.cond, nest) + _arm(n.iftrue, nest + 1)
-    if isinstance(n.iffalse, c_ast.If):
-        return out + _if(n.iffalse, nest, 1)
-    return out + (1 + _arm(n.iffalse, nest + 1) if n.iffalse is not None else 0)
-
-
-def _arm(n, nest):
-    return 0 if isinstance(n, c_ast.Goto) else cognitive(n, nest)
+def _branches(n, nest, ancestors):
+    """A bare goto arm contributes no jump cost."""
+    kind, cost = "if", 1 + nest
+    while True:
+        yield CognitivePart(n, kind, cost, ancestors)
+        yield from _parts(n.cond, nest, None, ancestors)
+        nested = ancestors + (n,)
+        if not isinstance(n.iftrue, c_ast.Goto):
+            yield from _parts(n.iftrue, nest + 1, None, nested)
+        if not isinstance(n.iffalse, c_ast.If):
+            break
+        n, kind, cost = n.iffalse, "else-if", 1
+    if n.iffalse is not None:
+        yield CognitivePart(n.iffalse, "else", 1, nested)
+        if not isinstance(n.iffalse, c_ast.Goto):
+            yield from _parts(n.iffalse, nest + 1, None, nested)
