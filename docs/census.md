@@ -390,3 +390,45 @@ statements = "{stem}:statements"
 Without `{function}` in `key`, every class of every file is a key, at zero when it has no
 site, so a class returning to a file is worse than its budget. `cognitive-complexity`
 sites are counted only in the total.
+
+## Graph attribution
+
+Use the same translation unit and call summaries as the census. Each charge
+refers directly to a node in the parsed function.
+
+```python
+from wayward_eagle.attribution import charges
+from wayward_eagle.census import Unit
+
+unit = Unit("lift.c")
+for function in unit.functions:
+    flow = unit.flow(function)
+    for event in charges(flow):
+        start, end = unit.c.range(event.node)
+        print(function.decl.name, start.line, start.col, event.metric,
+              event.reason, event.cost, event.motif)
+```
+
+Sum cognitive costs by function to reproduce `Unit.complexity()`, treating
+absent functions as zero. The witness contains the controls whose bodies
+enclose the node, outermost first. An else charge attaches to its false arm.
+An else-if chain stays at the original depth. Conditions share their enclosing
+depth with the control they head.
+
+Sum temporary costs by function and reason to reproduce `Unit.reasons` after
+`Unit.census()`. Each charge represents one local definition. Several can
+belong to the same declaration. The witness gives the definition vertex,
+each reached read as a pair of CFG vertex and AST occurrence, and whether
+another definition reaches any of those reads. Look up vertices in
+`flow.cfg.nodes` and outgoing edges in `flow.cfg.succ`. A replaceable charge
+also satisfies `Flow.copies()`. This checks availability at all reached reads.
+A rewrite still needs to account for the store and any other definitions.
+
+Group by metric, reason and motif for exploration across files. A cognitive
+motif records the nearest nesting control, construct and predicate shape
+(the arm kind for else). A temporary motif records the value shape, merge
+flag and distinct kinds of consuming vertices. Shapes keep the operator or
+node kind and its ordered immediate non-type children. They discard names,
+literal values, deeper operands and types. Matching shapes alone establish
+neither semantic equivalence nor safe substitution. Expansion locations can
+coincide within macros, so retain the node when distinguishing occurrences.

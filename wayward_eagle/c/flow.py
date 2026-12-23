@@ -330,6 +330,16 @@ class Def(NamedTuple):
     copy: tuple | None
 
 
+class TemporaryPart(NamedTuple):
+    """An assignment, its classification and each read it reaches as a vertex and ID.
+    Merged holds if another definition reaches any of those reads."""
+
+    definition: Def
+    reason: str
+    uses: tuple[tuple[int, c_ast.ID], ...]
+    merged: bool
+
+
 class Facts(NamedTuple):
     """A vertex's owned variables read, those a read may follow a store of (``late``), symbol
     ids it may store to, whether it may write memory no name reaches (``clobber``), and
@@ -601,13 +611,17 @@ class Flow:  # pylint: disable=too-many-instance-attributes
     def temporaries(self):
         """``[(def, reason)]`` of each assignment or initialisation of an owned variable, by
         the first of :data:`REASONS` that holds (docs/census.md, *Locals by reason*)."""
+        return [(part.definition, part.reason) for part in self.temporary_parts()]
+
+    def temporary_parts(self):
+        """Yield the reaching uses and merge evidence behind each temporary's reason."""
         rd = self.reaching()
         users, merged = [[] for _ in self.defs], set()
         for x in self.cfg.order:
             for v, ids in self._occurrences(self._evaluated(self.cfg.nodes[x])).items():
                 reach = rd[x] & self.mask.get(v, 0)
                 for i in bits(reach):
-                    users[i].append((x, ids))
+                    users[i].extend((x, u) for u in ids)
                     if reach != 1 << i:
                         merged.add(i)
         bit = _Locations(self.own)
@@ -620,16 +634,15 @@ class Flow:  # pylint: disable=too-many-instance-attributes
                 return "unused"
             if all(x in checks for x, _ in got):
                 return "check-only"
-            if any(
-                dirty[x] >> i & 1 or any(self._clash(x, u, value[i], bit) for u in ids)
-                for x, ids in got
-            ):
+            if any(dirty[x] >> i & 1 or self._clash(x, u, value[i], bit) for x, u in got):
                 return "clobbered"
             if i in merged:
                 return "merged"
-            return "multi-use" if sum(len(ids) for _, ids in got) > 1 else "single-use"
+            return "multi-use" if len(got) > 1 else "single-use"
 
-        return [(d, reason(i)) for i, d in enumerate(self.defs) if _assigns(d)]
+        for i, d in enumerate(self.defs):
+            if _assigns(d):
+                yield TemporaryPart(d, reason(i), tuple(users[i]), i in merged)
 
     def _value(self, d):
         """``(reads, writes)`` of definition ``d``'s value, its own store aside."""
