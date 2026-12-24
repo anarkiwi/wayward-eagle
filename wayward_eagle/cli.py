@@ -1,20 +1,54 @@
-"""``wayward-eagle`` command line: ``census FILE.c... [--json] [-I DIR] [--reader NAME]`` and
-``reduce FILE.c [-o OUT.c] [-I DIR] [--status-type T] [--no-carries] [--no-recut]``."""
+"""Command line for the C census, reduction, cursor and SID analyses."""
 
 import argparse
 import json
 import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from pycparser import c_ast
+from tqdm import tqdm
 
+from . import cursors, recurrences, sidstate, sidtaint
 from .c import load, reduce_unit, regions
 from .c.reduce import BYTES
-from .census import READERS, census_all
+from .census import READERS, Unit, census_all
+
+
+def _state_options(sub):
+    state = sub.add_parser("sid-state", help="recover player state and display aliases")
+    state.add_argument("file", type=Path, metavar="PLAY.c")
+    state.add_argument(
+        "--state",
+        type=Path,
+        metavar="STATE.c",
+        help="append generated state definitions for analysis",
+    )
+    state.add_argument("-I", dest="include", action="append", default=[])
+    state.add_argument("--entry", default="cgen_play")
+    state.add_argument("--exclude-unresolved", action="store_true")
+    state.add_argument("--format", choices=("json", "preview", "c"), default="json")
 
 
 def _arguments(argv):
     ap = argparse.ArgumentParser(prog="wayward-eagle")
     sub = ap.add_subparsers(dest="command", required=True)
+    for name, help_text in (
+        ("sid-taint", "propagate SID register bits to play dependencies"),
+        ("sid-recurrences", "identify repeated SID arithmetic and controlling state"),
+    ):
+        taint = sub.add_parser(name, help=help_text)
+        taint.add_argument("file", metavar="FILE.c")
+        taint.add_argument("-I", dest="include", action="append", default=[], metavar="DIR")
+        taint.add_argument(
+            "--exclude-unresolved", action="store_true", help="skip unknown voice offsets"
+        )
+        taint.add_argument("--format", choices=("json", "c"), default="json")
+        taint.add_argument("--entry", default="cgen_play")
+    _state_options(sub)
+    cur = sub.add_parser("cursors", help="identify persistent indexed advances and resets")
+    cur.add_argument("files", nargs="+", metavar="FILE.c")
+    cur.add_argument("-I", dest="include", action="append", default=[])
     cen = sub.add_parser("census", help="readability defects of C files, by class")
     cen.add_argument("files", nargs="+", metavar="FILE.c")
     cen.add_argument("-I", dest="include", action="append", default=[], metavar="DIR")
@@ -54,9 +88,53 @@ def _arguments(argv):
     return ap.parse_args(argv)
 
 
+def _state(args):
+    """Analyse a split player in a temporary translation unit with its original headers."""
+    with TemporaryDirectory() as scratch:
+        path = args.file
+        include = list(args.include)
+        if args.state:
+            path = Path(scratch) / "combined.c"
+            play = args.file.read_bytes()
+            path.write_bytes(play + b"\n" + args.state.read_bytes())
+            include[:0] = [args.file.parent, args.state.parent]
+        unit = Unit(path, args=[f"-I{d}" for d in include])
+        display, summary = sidstate.recover(unit, args.entry, trusted=args.exclude_unresolved)
+        if args.format != "json":
+            if args.format == "c":
+                display = sidstate.annotate(unit, summary)
+            if args.state:
+                display = b"\n".join(display.split(b"\n")[: play.count(b"\n") + 1])
+            sys.stdout.buffer.write(display)
+        else:
+            print(json.dumps(summary, indent=2))
+    return 0
+
+
+def _analysis(args):
+    if args.command == "cursors":
+        data = {}
+        for path in tqdm(args.files, desc="Cursor graphs", unit="file"):
+            unit = Unit(path, args=[f"-I{d}" for d in args.include])
+            data[path] = [row for fd in unit.functions for row in cursors.report(unit.flow(fd))]
+    else:
+        unit = Unit(args.file, args=[f"-I{d}" for d in args.include])
+        analysis = recurrences if args.command == "sid-recurrences" else sidtaint
+        data = analysis.analyze(unit, args.entry, trusted=args.exclude_unresolved)
+        if args.format == "c":
+            sys.stdout.buffer.write(analysis.annotate(unit, data))
+            return 0
+    print(json.dumps(data, indent=2))
+    return 0
+
+
 def main(argv=None):
     """Run a subcommand and return its exit status."""
     args = _arguments(argv)
+    if args.command == "sid-state":
+        return _state(args)
+    if args.command in ("sid-taint", "sid-recurrences", "cursors"):
+        return _analysis(args)
     if args.command == "regions":
         data = regions.rewrite(load(args.file, args.include))
         if args.out is None:

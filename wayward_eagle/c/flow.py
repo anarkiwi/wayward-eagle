@@ -48,6 +48,11 @@ class CFG:
         return len(self.nodes) - 1
 
     @functools.cached_property
+    def switches(self):
+        """Dispatch expressions whose successors follow case order."""
+        return frozenset(n.cond for n in self.origin if isinstance(n, c_ast.Switch))
+
+    @functools.cached_property
     def order(self):
         """The vertices reachable from ``entry`` in reverse postorder."""
         seen, post, todo = {self.entry}, [], [(self.entry, iter(self.succ[self.entry]))]
