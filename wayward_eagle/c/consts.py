@@ -433,13 +433,13 @@ def _simplify(n, _attr):
 
 def _taken(st):
     """``[st]``, or the statements of the arm an ``if`` of a constant condition takes."""
-    truth = _truth(st.cond) if isinstance(st, c_ast.If) else None
+    truth = constant_truth(st.cond) if isinstance(st, c_ast.If) else None
     if truth is None:
         return [st]
     return block(st.iftrue if truth else st.iffalse)
 
 
-def _truth(e):
+def constant_truth(e):
     """Whether constant ``e`` is nonzero in both data models, None when it is no constant."""
     vals = [ints.value(e, {}, b) for b in ints.MODELS]
     if any(v is None for v in vals) or any(isinstance(c, c_ast.ID) for c in q.walk(e)):
@@ -464,7 +464,7 @@ def _folded(e, parent, attr=None):
         if ok and vals[0][0] == vals[1][0] and vals[0][0] >= 0:
             return ints.constant(vals[0][0])
     if isinstance(e, c_ast.BinaryOp) and e.op in ("&&", "||"):
-        truth = _truth(e.left)
+        truth = constant_truth(e.left)
         if truth is not None and truth == (e.op == "||"):
             return ints.constant(int(truth))
         if truth is not None and _tested(parent, attr):

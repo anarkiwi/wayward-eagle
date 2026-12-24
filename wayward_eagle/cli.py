@@ -7,13 +7,12 @@ import sys
 
 from pycparser import c_ast
 
-from .c import load, reduce_unit
+from .c import load, reduce_unit, regions
 from .c.reduce import BYTES
 from .census import READERS, census_all
 
 
-def main(argv=None):
-    """Run a subcommand; exit status 0."""
+def _arguments(argv):
     ap = argparse.ArgumentParser(prog="wayward-eagle")
     sub = ap.add_subparsers(dest="command", required=True)
     cen = sub.add_parser("census", help="readability defects of C files, by class")
@@ -29,6 +28,12 @@ def main(argv=None):
         metavar="NAME",
         help="a function whose one call is no effect-in-condition (default io_read)",
     )
+    reg = sub.add_parser(
+        "regions", help="factor checks and outline independent regions of generated C"
+    )
+    reg.add_argument("file", metavar="FILE.c")
+    reg.add_argument("-o", dest="out", default=None, metavar="OUT.c")
+    reg.add_argument("-I", dest="include", action="append", default=[], metavar="DIR")
     red = sub.add_parser("reduce", help="each function of a C file reduced, as C")
     red.add_argument("file", metavar="FILE.c")
     red.add_argument("-o", dest="out", default=None, metavar="OUT.c")
@@ -46,7 +51,20 @@ def main(argv=None):
         default=True,
         help="labelled pieces cut again",
     )
-    args = ap.parse_args(argv)
+    return ap.parse_args(argv)
+
+
+def main(argv=None):
+    """Run a subcommand and return its exit status."""
+    args = _arguments(argv)
+    if args.command == "regions":
+        data = regions.rewrite(load(args.file, args.include))
+        if args.out is None:
+            sys.stdout.buffer.write(data)
+        else:
+            with open(args.out, "wb") as output:
+                output.write(data)
+        return 0
     if args.command == "reduce":
         status = c_ast.TypeDecl(None, [], None, c_ast.IdentifierType([args.status_type]))
         text = reduce_unit(
