@@ -262,30 +262,31 @@ def _passed(xname, chunk, rest, fn):
     return [c_ast.Return(call(xname, inputs))], piece, None
 
 
-def _extractions(name, items, fn):
-    """``(block, extraction, gain)`` of each nested block of ``items`` that can be extracted
-    (:func:`_extraction`), ``gain`` the cognitive complexity it saves, its call site counted."""
-    graph = Graph(items, fn.noreturn)
+def _best(name, items, fn):
+    """``(block, extraction)`` of the nested block of ``items`` whose extraction
+    (:func:`_extraction`) saves the most cognitive complexity, its call site counted, the
+    first of those saving as much, or None when none saves any. A piece costs what its block
+    does at depth 0, so a block saves at most what its depth adds: the blocks are tried from
+    the most that may be saved down to what one saves."""
     blocks = list(_blocks(items, 0, frozenset({"return"} if fn.void else ())))
-    seen, jumps, names = Counter(id(chunk) for chunk, _, _ in blocks), gotos(items), mentions(items)
-    for chunk, depth, same in blocks:
+    most = [cost(chunk, depth) - cost(chunk) for chunk, depth, _ in blocks]
+    seen, uses = Counter(id(chunk) for chunk, _, _ in blocks), (mentions(items), gotos(items))
+    graph, best = None, ((0, 0), None)
+    for k in sorted(range(len(blocks)), key=lambda k: -most[k]):
+        if (most[k], -k) <= best[0]:
+            break
+        chunk, depth, _ = blocks[k]
+        graph = graph or Graph(items, fn.noreturn)
         if seen[id(chunk)] == 1:
-            rest = Rest(set(names - mentions(chunk)), set(jumps - gotos(chunk)), graph)
+            rest = Rest(set(uses[0] - mentions(chunk)), set(uses[1] - gotos(chunk)), graph)
         else:
             rest = Rest.of(apart(items, chunk, []))._replace(graph=graph)
-        got = _extraction(name, chunk, rest, fn, same)
+        got = _extraction(name, chunk, rest, fn, blocks[k][2])
         if got is not None:
-            yield chunk, got, cost(chunk, depth) - cost(got[1].items) - cost(got[0], depth)
-
-
-def _best(name, items, fn):
-    """``(block, extraction)`` of the nested block of ``items`` whose extraction saves the
-    most cognitive complexity, its call site counted, or None when none saves any."""
-    best, gain = None, 0
-    for chunk, got, g in _extractions(name, items, fn):
-        if g > gain:
-            best, gain = (chunk, got), g
-    return best
+            saved = cost(chunk, depth) - cost(got[1].items) - cost(got[0], depth), -k
+            if saved > best[0]:
+                best = saved, (chunk, got)
+    return best[1]
 
 
 def extracted(name, args, items, fn, ret=None):  # pylint: disable=too-many-locals
