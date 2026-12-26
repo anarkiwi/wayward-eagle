@@ -64,6 +64,7 @@ from .stmt import (
     swap,
     unelsed,
     targets,
+    writes,
 )
 
 
@@ -80,17 +81,18 @@ class Function(NamedTuple):
     status: bool = False
 
 
-def sections(items, local, stops=never):
+def sections(items, local, stops=never, params=()):
     """``[(label, items)]`` of a function body cut at each top-level label no variable of
-    ``local`` is used across, no goto crosses but into it from before, and that no return
-    before it (but one after a call ``stops`` holds) skips: each section a function of its
-    own (the label ending the section before it, none after the last)."""
+    ``local`` is used across, no parameter of ``params`` (each section takes the function's
+    own arguments) is stored before and used after, no goto crosses but into it from before,
+    and that no return before it (but one after a call ``stops`` holds) skips: each section a
+    function of its own (the label ending the section before it, none after the last)."""
     out, start = [], 0
     for i, st in enumerate(items):
         if not isinstance(st, c_ast.Label):
             continue
         before, rest, lab = items[start:i], items[i + 1 :], st.name
-        shared = names_in(before) & names_in(rest) & local
+        shared = (names_in(before) & local | writes(before) & set(params)) & names_in(rest)
         kinds = _kinds(before, At(stops))
         if shared or kinds is None or "return" in kinds:
             continue
@@ -138,7 +140,7 @@ def _cut(body, fn):
 def _cuts(body, fn):
     """The labels :func:`reduced` cuts ``body`` of :class:`Function` ``fn`` into sections at."""
     return (
-        {lab for lab, _ in sections(body, fn.local, fn.noreturn)} - {None}
+        {lab for lab, _ in sections(body, fn.local, fn.noreturn, fn.params)} - {None}
         if _cut(body, fn)
         else set()
     )
@@ -180,7 +182,7 @@ def reduced(body, name, fn):
     """``([Piece], [section name], status variables)`` of the statements ``body`` of C
     function ``name`` (:class:`Function` ``fn``): a function returning nothing cut into
     sections (:func:`sections`, ``NAME_K``, called in turn), then each section's pieces."""
-    parts = sections(body, fn.local, fn.noreturn) if _cut(body, fn) else [(None, body)]
+    parts = sections(body, fn.local, fn.noreturn, fn.params) if _cut(body, fn) else [(None, body)]
     pieces, temps, names = [], set(), []
     for k, (lab, items) in enumerate(parts, 1):
         sec = name if len(parts) == 1 else fresh(f"{name}_{k}", fn.taken)

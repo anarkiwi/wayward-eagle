@@ -28,6 +28,16 @@ def test_a_local_used_across_a_label_keeps_one_section(cc):
     assert len(r.sections(body, LOCAL)) == 1
 
 
+def test_a_parameter_stored_before_a_label_and_read_after_it_keeps_one_section(cc):
+    """Each section takes the function's own arguments, so none may read what another stored."""
+    stored = cc.items("if (p) { p = q; } if (q) goto L1; x(); L1:; w(p);")
+    assert len(r.sections(stored, set(), params=["p"])) == 1
+    dead = cc.items("p = q; w(p); if (q) goto L1; x(); L1:; y();")
+    assert len(r.sections(dead, set(), params=["p"])) == 2
+    read = cc.items("w(p); if (q) goto L1; x(); L1:; w(p);")
+    assert len(r.sections(read, set(), params=["p"])) == 2
+
+
 def test_a_fall_into_a_case_before_a_label_keeps_one_section(cc):
     """A section whose exits include a fall into the next case is not cut off."""
     body = cc.items(
