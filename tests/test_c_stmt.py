@@ -71,15 +71,16 @@ def test_a_list_two_statements_hold_is_extracted_from_both(cc):
     takes the list out of both; one a second, equal list mentions too is."""
     fn = r.Function([], LOCAL, True)
 
-    def pieces(first, second):
+    def args(first, second):
         arms = (("p", first), ("q", second))
         items = [c_ast.If(c_ast.ID(c), stmt.braced(b), stmt.braced([])) for c, b in arms]
-        found = ex._extractions("f_x1", items, fn)  # pylint: disable=protected-access
-        return [piece.args for chunk, (_, piece, _), _ in found if chunk]
+        _, (_, piece, _) = ex._best("f_x1", items, fn)  # pylint: disable=protected-access
+        return piece.args
 
-    shared = cc.items("w(v1); x();")
-    assert pieces(shared, shared) == [[], []]
-    assert pieces(shared, cc.items("w(v1); x();")) == [["v1"], ["v1"]]
+    body = "if (p) { w(v1); } if (q) { x(); }"
+    shared = cc.items(body)
+    assert args(shared, shared) == []
+    assert args(shared, cc.items(body)) == ["v1"]
 
 
 def test_a_switch_body_with_a_statement_under_no_label_is_one_list(cc):

@@ -179,6 +179,8 @@ def _counts(st):
 _FACTS = weakref.WeakKeyDictionary()
 _TREE = weakref.WeakKeyDictionary()
 _COUNTS = weakref.WeakKeyDictionary()
+_COSTS = weakref.WeakKeyDictionary()
+_JUMPS = weakref.WeakKeyDictionary()
 
 
 def own(st):
@@ -250,22 +252,39 @@ def writes(items):
 
 def targets(items):
     """The labels the gotos of ``items`` jump to, nested ones included."""
-    return set().union(*map(q.targets, items))
+    return set().union(*(_jumps(st)[0] for st in items))
 
 
 def gotos(items):
     """How many gotos of ``items``, nested ones included, jump to each label."""
-    return Counter(
-        n.name
-        for st in items
-        for n in q.walk(st)
-        if isinstance(n, c_ast.Goto) and isinstance(n.name, str)
-    )
+    out = Counter()
+    for st in items:
+        out.update(_jumps(st)[0])
+    return out
 
 
 def labels(items):
     """The labels of ``items``, nested ones included."""
-    return {st.name for st in walk(items) if isinstance(st, c_ast.Label)}
+    return set().union(*(_jumps(st)[1] for st in items))
+
+
+def _jumps(st):
+    """``(gotos to each label, labels)`` of ``st`` with its nested statements, memoized."""
+    got = _JUMPS.get(st)
+    if got is None:
+        subs = children(st)
+        to = Counter(
+            n.name
+            for e in (heads(st) if subs else [st])
+            for n in q.walk(e)
+            if isinstance(n, c_ast.Goto) and isinstance(n.name, str)
+        )
+        at = {st.name} if isinstance(st, c_ast.Label) else set()
+        for sub in subs:
+            to.update(gotos(sub))
+            at |= labels(sub)
+        got = _JUMPS[st] = to, frozenset(at)
+    return got
 
 
 def order(name):
@@ -276,7 +295,7 @@ def order(name):
 def assigned_first(items, v, stops=None):
     """Whether every read of ``v`` in ``items`` follows an assignment on every path, a path
     ending at a statement ``stops`` holds (a call that never returns)."""
-    return _da(items, v, False, stops or never)[1]
+    return v not in reads_in(items) or _da(items, v, False, stops or never)[1]
 
 
 def never(_st):
@@ -297,7 +316,10 @@ def _da(  # pylint: disable=too-many-return-statements,too-many-branches,too-man
     """``(definitely assigned after, no read before assignment)`` over ``items``; control
     reaching a label may come from anywhere, so nothing is assigned there."""
     gone = False
-    for st in items:
+    last = max((k for k, st in enumerate(items) if _jumps(st)[1]), default=-1)
+    for k, st in enumerate(items):
+        if done and k > last:
+            return True, True
         if isinstance(st, c_ast.Label):
             done, gone = False, False
             continue
@@ -365,15 +387,25 @@ def cost(items, depth=0):
     clang-tidy's ``readability-function-cognitive-complexity`` counts them on statements):
     an ``if``, loop or ``switch`` one plus its depth, an ``else if``, ``else`` and ``goto``
     one; a statement's arms one level deeper. Conditions count the same either way."""
-    out = 0
-    for st in items:
-        if is_goto(st):
-            out += 1
-        elif isinstance(st, c_ast.If):
-            out += 1 + depth + _arms(st, depth + 1)
+    return sum(flat + depth * nests for flat, nests in map(_cost, items))
+
+
+def _cost(st):
+    """``(flat, nests)`` of ``st``: its cost at depth 0, and what each level of depth adds,
+    memoized."""
+    got = _COSTS.get(st)
+    if got is None:
+        if isinstance(st, c_ast.If):
+            ifs, els = else_chain(st)
+            own_, subs = len(ifs) + bool(els), [*(block(x.iftrue) for x in ifs), els]
         elif isinstance(st, (*LOOPS, c_ast.Switch)):
-            out += 1 + depth + sum(cost(sub, depth + 1) for sub in children(st))
-    return out
+            own_, subs = 1, children(st)
+        else:
+            return int(is_goto(st)), 0
+        parts = [_cost(x) for sub in subs for x in sub]
+        inner = sum(nests for _, nests in parts)
+        got = _COSTS[st] = own_ + inner + sum(flat for flat, _ in parts), 1 + inner
+    return got
 
 
 def size(items):
@@ -388,13 +420,6 @@ def size(items):
         elif st is not None and not isinstance(st, c_ast.EmptyStatement):
             out += 1 + sum(size(sub) for sub in children(st))
     return out
-
-
-def _arms(st, depth):
-    """The cost of an ``if``'s arms, an ``else`` holding one ``if`` an ``else if``."""
-    ifs, els = else_chain(st)
-    out = len(ifs) - 1 + sum(cost(block(x.iftrue), depth) for x in ifs)
-    return out + (1 + cost(els, depth) if els else 0)
 
 
 def negate(e):

@@ -5,6 +5,7 @@ and the variable queries use clang's declarations and types instead of names."""
 from __future__ import annotations
 
 import copy
+import weakref
 from typing import NamedTuple
 
 from pycparser import c_ast
@@ -71,6 +72,32 @@ def _attrs(n):
     return tuple(out)
 
 
+class Shape:  # pylint: disable=too-few-public-methods
+    """The structure of a tree, one object for equal trees while any holds it: ``of`` its
+    root's type, its attributes and its children's shapes."""
+
+    __slots__ = ("of", "__weakref__")
+
+    def __init__(self, of):
+        self.of = of
+
+
+_SHAPES = weakref.WeakKeyDictionary()
+_SHARED = weakref.WeakValueDictionary()
+
+
+def _shape(n):
+    """The :class:`Shape` of ``n``, memoized: nodes are never changed once built."""
+    got = _SHAPES.get(n)
+    if got is None:
+        of = (type(n).__name__, _attrs(n), tuple(map(key, kids(n))))
+        got = _SHARED.get(of)
+        if got is None:
+            got = _SHARED[of] = Shape(of)
+        _SHAPES[n] = got
+    return got
+
+
 def key(n, unit=None, by_name=False, converted=True):
     """``n``'s structure, equal exactly when the trees are. Given ``unit``: a name by the
     identity of its declaration (``by_name``: by its name and whether it is at file scope), a
@@ -79,7 +106,7 @@ def key(n, unit=None, by_name=False, converted=True):
     if n is None:
         return None
     if unit is None:
-        return (type(n).__name__, _attrs(n), tuple(key(c) for c in kids(n)))
+        return _shape(n)
     info = unit.sema.get(n)
     extra = _attrs(n)
     if isinstance(n, c_ast.ID) and info is not None and info.ref is not None:
