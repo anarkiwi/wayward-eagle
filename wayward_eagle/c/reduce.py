@@ -236,12 +236,12 @@ def _splice(items, f):
 
 
 def calling(items, calls):
-    """``items`` with each goto to a label of ``calls`` (``{label: call}``) the call and a
-    return."""
+    """``items`` with each goto to a label of ``calls`` (``{label: call}``) the call, a node of
+    its own, and a return."""
 
     def f(st):
         if is_goto(st) and st.name in calls:
-            return [calls[st.name], returning()]
+            return [copy.deepcopy(calls[st.name]), returning()]
         return [st]
 
     return _splice(items, f)

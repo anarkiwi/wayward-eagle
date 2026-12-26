@@ -859,3 +859,11 @@ def test_a_switch_with_a_statement_before_its_first_label_is_left_as_written(tmp
     path = tmp_path / "sw.c"
     path.write_text(HEAD + fn)
     assert fn in r.reduce_unit(front.load(path))
+
+
+def test_each_goto_replaced_by_a_call_gets_a_call_of_its_own(cc):
+    """A pass that edits a call's arguments in place edits each call once."""
+    body, (call,) = cc.items("if (p) goto L1; x(); goto L1; L1:;"), cc.items("w(p);")
+    done = c_ast.Compound(r.calling(body, {"L1": call}))
+    got = [c for c in q.calls(done) if q.callee(c) == "w"]
+    assert len(got) == 2 and not set(q.walk(got[0])) & set(q.walk(got[1]))
